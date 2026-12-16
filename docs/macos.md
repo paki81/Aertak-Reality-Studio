@@ -228,10 +228,26 @@ are 131-byte LFS pointer files and the internal UI fails with
 `stbtt_GetFontOffsetForIndex(): FontData is incorrect` — a misleading error
 that cost hours of debugging.
 
-### Retina UI scaling
+### HiDPI rendering (true Retina)
 
-With the Retina framebuffer disabled (`GLFW_COCOA_RETINA_FRAMEBUFFER=FALSE`,
-needed for the viewport math), the UI scale must be forced to 1.0:
-`spy.platform.display_scale_factor()` still reports 2.0 from the monitor's
-backing scale factor, which would double the panel sizes. Handled in
-`src/engine/frontend/viewer/ui/scale.py`.
+The viewer renders in physical framebuffer pixels end-to-end — surface,
+rasterization and UI layout — so text and the scene are full-resolution on
+Retina displays. Input coordinates are scaled once at the event entry point
+(as a real `spy.MouseEvent` copy: slangpy's classic panel type-checks its
+events, so a duck-typed proxy would be rejected).
+
+The framebuffer scale is chosen by `framebuffer_scale()` in
+`src/engine/frontend/viewer/ui/scale.py`:
+
+1. `window.content_scale`, where slangpy exposes it (after 0.43.1);
+2. otherwise the screen's backing scale factor through AppKit
+   (`pyobjc-framework-Cocoa`, a darwin dependency since 0.2.17+);
+3. when neither is readable the Retina framebuffer is disabled as a whole
+   (`GLFW_COCOA_RETINA_FRAMEBUFFER=FALSE`, a glfw hint that must precede the
+   first window) and everything renders at logical size — correct but not
+   sharp — with the UI scale pinned to base dpi, because logical and physical
+   pixels then coincide.
+
+**Known limitation**: the scale is read once at startup from the main screen.
+Moving the window between a Retina and a non-Retina display leaves the
+rendering at the startup scale until the viewer is restarted.

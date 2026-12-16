@@ -17,6 +17,10 @@ dependencies = [
     # 0.43 removed the legacy NDBuffer API (the engine passes raw buffers at dispatch);
     # 0.43.1+ bundles Slang 2026.12, the first with correct Metal codegen for wave intrinsics.
     "slangpy==0.43.1",
+    # macOS only: reading the backing scale factor (and the dock icon / menu name) goes
+    # through AppKit. slangpy 0.43.1 and imgui-bundle do not pull it in, so without this
+    # a clean install cannot read the Retina scale and silently falls back to 1x rendering.
+    "pyobjc-framework-Cocoa; sys_platform == 'darwin'",
     "numpy",
     # Photo decoding (engine.data.colmap.load_colmap_image). The HEADLESS
     # build on purpose: we only use imread/cvtColor/resize, so the GUI variant

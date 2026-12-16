@@ -2,6 +2,12 @@
 
 Each release's section here is the top of its release page on GitHub.
 
+## Unreleased
+
+**Better**
+- On Macs with Retina displays the 3D view and the Studio interface now render at full resolution, with a dock icon and the application name in the menu bar.
+
+
 ## 0.2.17
 
 **New**
