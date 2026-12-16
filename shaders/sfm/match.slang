@@ -5,11 +5,29 @@
 // error), 4 px, confidence 0.999, 100 to 10,000 trials, each refined on its inliers (LO-RANSAC).
 // Points are normalised per image: (x - centre) * scale, scale 2 / max(width, height).
 
-#ifdef SFM_NO_DOUBLE
+#include "common/df64.slang"
+
+#if defined(SFM_DF64)
+typedef df64 real;
+#elif defined(SFM_NO_DOUBLE)
 typedef float real;
 #else
 typedef double real;
 #endif
+
+// sqrt/abs through comparisons and a Newton-refined rsqrt, valid in every real mode
+// (DXIL and Metal have no fp64 transcendentals; df64 has none either).
+real dabs_m(real a) { return a < real(0.0) ? -a : a; }
+real invSqrtM(real a)
+{
+    real y = real(rsqrt(float(a)));
+    [ForceUnroll]
+    for (uint k = 0; k < 3; k++)
+        y = y * (real(1.5) - real(0.5) * a * y * y);
+    return y;
+}
+real dsqrt_m(real a) { return a > real(0.0) ? a * invSqrtM(a) : real(0.0); }
+real dsign_m(real a) { return real(a < real(0.0) ? -1.0 : 1.0); }
 
 static const uint ROWS = 64;
 static const uint WORDS = 32;
@@ -341,11 +359,11 @@ void jacobiSmallest(inout real m[9][9], out real v[9])
             for (uint q = p + 1; q < 9; q++)
             {
                 real apq = m[p][q];
-                if (abs(apq) < real(1e-30)) continue;
+                if (dabs_m(apq) < real(1e-30)) continue;
                 real theta = (m[q][q] - m[p][p]) / (real(2.0) * apq);
-                real t = sign(theta) / (abs(theta) + sqrt(theta * theta + real(1.0)));
+                real t = dsign_m(theta) / (dabs_m(theta) + dsqrt_m(theta * theta + real(1.0)));
                 if (theta == real(0.0)) t = real(1.0);
-                real c = real(1.0) / sqrt(t * t + real(1.0)), s = t * c;
+                real c = real(1.0) / dsqrt_m(t * t + real(1.0)), s = t * c;
                 for (uint k = 0; k < 9; k++)
                 {
                     real mkp = m[k][p], mkq = m[k][q];
