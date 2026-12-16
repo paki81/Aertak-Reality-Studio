@@ -36,11 +36,6 @@ def font_scale(dpi_scale: float) -> float:
 
 def query_dpi() -> float | None:
     """The primary monitor's effective dpi as GLFW (and so sgl's font atlas) sees it, or None if unknown."""
-    if sys.platform == "darwin":
-        # The viewer disables the retina framebuffer on macOS (window size == framebuffer
-        # size), so the backing scale factor must not multiply the UI: everything renders
-        # 1:1 and a 2x reading would draw the panels twice as large as the window.
-        return BASE_DPI
     if sys.platform != "win32":
         try:
             import slangpy as spy

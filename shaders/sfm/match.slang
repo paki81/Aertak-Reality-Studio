@@ -33,7 +33,10 @@ uint dot4(uint x, uint y, uint acc)
 
 groupshared uint _q[ROWS][WORDS + 1];
 groupshared uint _t[ROWS][WORDS + 1];
-groupshared uint3 _part[ROWS][16];
+// uint3 would be 12 bytes on Vulkan/D3D12 but 16 on Metal (vector alignment), pushing the
+// workgroup 512 bytes past Metal's 32KB threadgroup limit; uint2 + uint is 12 everywhere.
+groupshared uint2 _part_ab[ROWS][16];
+groupshared uint _part_i[ROWS][16];
 
 // For each of the n query descriptors, its nearest of the m train descriptors when it passes the
 // distance and ratio tests (else NONE), to best[offset + row]. Workgroup: 64 rows; thread: 4 rows
@@ -85,20 +88,25 @@ void nearest(uint3 gid: SV_GroupID, uint lid: SV_GroupIndex, StructuredBuffer<ui
             }
         }
     }
-    for (uint i = 0; i < 4; i++) _part[tr * 4 + i][tc] = uint3(asuint(b1[i]), asuint(b2[i]), bi[i]);
+    for (uint i = 0; i < 4; i++)
+    {
+        _part_ab[tr * 4 + i][tc] = uint2(asuint(b1[i]), asuint(b2[i]));
+        _part_i[tr * 4 + i][tc] = bi[i];
+    }
     GroupMemoryBarrierWithGroupSync();
     if (lid >= ROWS || row0 + lid >= n) return;
     int best1 = -1, best2 = -1;
     uint index = NONE;
     for (uint c = 0; c < 16; c++)
     {
-        uint3 p = _part[lid][c];
+        uint2 p = _part_ab[lid][c];
+        uint pi = _part_i[lid][c];
         int d1 = asint(p.x), d2 = asint(p.y);
-        if (d1 > best1 || (d1 == best1 && p.z < index))
+        if (d1 > best1 || (d1 == best1 && pi < index))
         {
             best2 = max(best1, d2);
             best1 = d1;
-            index = p.z;
+            index = pi;
         }
         else best2 = max(best2, d1);
     }
