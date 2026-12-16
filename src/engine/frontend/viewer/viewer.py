@@ -1396,13 +1396,22 @@ class Viewer:
         # pixels (2x on Retina). The viewer works in physical pixels end-to-end —
         # surface, rasterization, UI layout — and input coordinates are scaled once
         # at the event entry point, so text and the scene render at full resolution.
-        try:
-            fb_scale = float(window.content_scale[0] if hasattr(window.content_scale, "__len__")
-                             else window.content_scale)
-        except Exception:       # noqa: BLE001 - scaling must never break startup
-            fb_scale = 1.0
-        if not (0.5 < fb_scale <= 4.0):
-            fb_scale = 1.0
+        fb_scale = 1.0
+        if sys.platform == "darwin":
+            # GLFW reports logical points while the Metal drawable is physical pixels;
+            # on Windows/Linux window sizes are already pixels, so nothing to scale.
+            # slangpy 0.43.1 exposes no content_scale, so fall back to the screen's
+            # backing scale factor through AppKit.
+            try:
+                scale = getattr(window, "content_scale", None)
+                if scale is None:
+                    from AppKit import NSScreen  # noqa: PLC0415 - macOS only
+                    scale = float(NSScreen.mainScreen().backingScaleFactor())
+                fb_scale = float(scale[0] if hasattr(scale, "__len__") else scale)
+            except Exception:       # noqa: BLE001 - scaling must never break startup
+                fb_scale = 1.0
+            if not (0.5 < fb_scale <= 4.0):
+                fb_scale = 1.0
         phys_w = max(1, int(round(self.width * fb_scale)))
         phys_h = max(1, int(round(self.height * fb_scale)))
 
@@ -1519,10 +1528,15 @@ class Viewer:
                 x, y = mouse["hover"]
             else:
                 mouse["hover"] = (x, y)
+            scaled = _ScaledMouseEvent(event) if fb_scale != 1.0 else event
             if ui is not None:
-                over_ui = ui.handle_mouse(_ScaledMouseEvent(event)) or not in_viewport(x, y)
+                over_ui = ui.handle_mouse(scaled) or not in_viewport(x, y)
             else:
-                over_ui = panel.handle_mouse(_ScaledMouseEvent(event))
+                try:
+                    over_ui = panel.handle_mouse(scaled)
+                except TypeError:
+                    # slangpy's classic panel rejects anything but its own event type
+                    over_ui = panel.handle_mouse(event)
             ctrl = event.has_modifier(spy.KeyModifier.ctrl)
             measures = self.workspace.measures
             if event.is_button_down():
@@ -1629,6 +1643,8 @@ class Viewer:
 
         def _reconfigure(w, h):
             nonlocal surf_w, surf_h
+            if w <= 0 or h <= 0:  # minimized
+                return
             w = max(1, int(round(w * fb_scale)))
             h = max(1, int(round(h * fb_scale)))
             if (w, h) == (surf_w, surf_h):
