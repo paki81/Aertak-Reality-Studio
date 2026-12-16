@@ -3,7 +3,7 @@
 //
 // Keypoints of all images have global ids; corr_ptr / corr_target is the correspondence graph
 // (both directions, sorted by source, in Keystone's order). point_of is the point of every
-// keypoint (-1: none); points are xyz (double, world) and alive. Choices among candidates (the
+// keypoint (-1: none); points are xyz (real, world) and alive. Choices among candidates (the
 // smallest error, ties by order) use lexicographic atomic minima of (error high bits, error low
 // bits, index), which are exact as errors are non-negative doubles.
 
@@ -30,7 +30,7 @@ void fillUint(uint3 _group: SV_GroupID, uint _lane: SV_GroupIndex, RWStructuredB
 
 [shader("compute")]
 [numthreads(GROUP, 1, 1)]
-void copyDouble(uint3 _group: SV_GroupID, uint _lane: SV_GroupIndex, StructuredBuffer<double> source, RWStructuredBuffer<double> target,
+void copyDouble(uint3 _group: SV_GroupID, uint _lane: SV_GroupIndex, StructuredBuffer<real> source, RWStructuredBuffer<real> target,
                 uniform uint count, uniform uint _groups_x)
 {
     uint3 tid = uint3((_group.y * _groups_x + _group.x) * GROUP + _lane, 0, 0);
@@ -40,31 +40,31 @@ void copyDouble(uint3 _group: SV_GroupID, uint _lane: SV_GroupIndex, StructuredB
 // Points ids[i] as SceneState's float pairs (hi, lo) about origin, and back.
 [shader("compute")]
 [numthreads(GROUP, 1, 1)]
-void exportPoints(uint3 _group: SV_GroupID, uint _lane: SV_GroupIndex, StructuredBuffer<double> xyz, StructuredBuffer<uint> ids,
-                  StructuredBuffer<double> origin, RWStructuredBuffer<float> points, uniform uint count, uniform uint _groups_x)
+void exportPoints(uint3 _group: SV_GroupID, uint _lane: SV_GroupIndex, StructuredBuffer<real> xyz, StructuredBuffer<uint> ids,
+                  StructuredBuffer<real> origin, RWStructuredBuffer<float> points, uniform uint count, uniform uint _groups_x)
 {
     uint3 tid = uint3((_group.y * _groups_x + _group.x) * GROUP + _lane, 0, 0);
     uint i = tid.x;
     if (i >= count) return;
     for (uint c = 0; c < 3; c++)
     {
-        double v = xyz[3 * ids[i] + c] - origin[c];
+        real v = xyz[3 * ids[i] + c] - origin[c];
         float hi = float(v);
         points[6 * i + c] = hi;
-        points[6 * i + 3 + c] = float(v - double(hi));
+        points[6 * i + 3 + c] = float(v - real(hi));
     }
 }
 
 [shader("compute")]
 [numthreads(GROUP, 1, 1)]
 void importPoints(uint3 _group: SV_GroupID, uint _lane: SV_GroupIndex, StructuredBuffer<float> points, StructuredBuffer<uint> ids,
-                  StructuredBuffer<double> origin, RWStructuredBuffer<double> xyz, uniform uint count, uniform uint _groups_x)
+                  StructuredBuffer<real> origin, RWStructuredBuffer<real> xyz, uniform uint count, uniform uint _groups_x)
 {
     uint3 tid = uint3((_group.y * _groups_x + _group.x) * GROUP + _lane, 0, 0);
     uint i = tid.x;
     if (i >= count) return;
     for (uint c = 0; c < 3; c++)
-        xyz[3 * ids[i] + c] = double(points[6 * i + c]) + double(points[6 * i + 3 + c]) + origin[c];
+        xyz[3 * ids[i] + c] = real(points[6 * i + c]) + real(points[6 * i + 3 + c]) + origin[c];
 }
 
 [shader("compute")]
@@ -93,79 +93,91 @@ void observedFlag(uint3 _group: SV_GroupID, uint _lane: SV_GroupIndex, Structure
     if (tid.x < count) flag[tid.x] = point_of[tid.x] >= 0 ? 1u : 0u;
 }
 
-// --- cameras in double --------------------------------------------------------------------------
+// --- cameras in real --------------------------------------------------------------------------
 
 struct Lens64
 {
-    double2 f;
-    double2 c;
-    double k[8];
+    real2 f;
+    real2 c;
+    real k[8];
 };
 
-Lens64 loadLens64(StructuredBuffer<double> params, uint camera, uint model)
+Lens64 loadLens64(StructuredBuffer<real> params, uint camera, uint model)
 {
     Lens64 lens;
     uint base = camera * PARAM_STRIDE;
     uint nf = numFocal(model);
-    double fx = params[base];
-    lens.f = double2(fx, nf == 2u ? params[base + 1u] : fx);
-    lens.c = double2(params[base + nf], params[base + nf + 1u]);
+    real fx = params[base];
+    lens.f = real2(fx, nf == 2u ? params[base + 1u] : fx);
+    lens.c = real2(params[base + nf], params[base + nf + 1u]);
     uint ne = numExtra(model);
     [ForceUnroll]
     for (uint i = 0; i < 8; i++)
-        lens.k[i] = i < ne ? params[base + nf + 2u + i] : 0.0;
+        lens.k[i] = i < ne ? params[base + nf + 2u + i] : real(0.0);
     return lens;
 }
 
 // FULL_OPENCV distortion m of normalized ab, and dm / d(a, b) (row-major).
-double2 distort64(Lens64 lens, double2 ab, out double4 dm)
+real2 distort64(Lens64 lens, real2 ab, out real4 dm)
 {
-    double a = ab.x, b = ab.y;
-    double k1 = lens.k[0], k2 = lens.k[1], p1 = lens.k[2], p2 = lens.k[3];
-    double k3 = lens.k[4], k4 = lens.k[5], k5 = lens.k[6], k6 = lens.k[7];
-    double r2 = a * a + b * b;
-    double num = 1.0 + r2 * (k1 + r2 * (k2 + r2 * k3));
-    double den = 1.0 + r2 * (k4 + r2 * (k5 + r2 * k6));
-    double radial = num / den;
-    double g = ((k1 + 2.0 * k2 * r2 + 3.0 * k3 * r2 * r2) - radial * (k4 + 2.0 * k5 * r2 + 3.0 * k6 * r2 * r2)) / den;
-    double cross_ = 2.0 * g * a * b + 2.0 * p1 * a + 2.0 * p2 * b;
-    dm = double4(radial + 2.0 * g * a * a + 2.0 * p1 * b + 6.0 * p2 * a, cross_,
+    real a = ab.x, b = ab.y;
+    real k1 = lens.k[0], k2 = lens.k[1], p1 = lens.k[2], p2 = lens.k[3];
+    real k3 = lens.k[4], k4 = lens.k[5], k5 = lens.k[6], k6 = lens.k[7];
+    real r2 = a * a + b * b;
+    real num = 1.0 + r2 * (k1 + r2 * (k2 + r2 * k3));
+    real den = 1.0 + r2 * (k4 + r2 * (k5 + r2 * k6));
+    real radial = num / den;
+    real g = ((k1 + 2.0 * k2 * r2 + 3.0 * k3 * r2 * r2) - radial * (k4 + 2.0 * k5 * r2 + 3.0 * k6 * r2 * r2)) / den;
+    real cross_ = 2.0 * g * a * b + 2.0 * p1 * a + 2.0 * p2 * b;
+    dm = real4(radial + 2.0 * g * a * a + 2.0 * p1 * b + 6.0 * p2 * a, cross_,
                  cross_, radial + 2.0 * g * b * b + 2.0 * p2 * a + 6.0 * p1 * b);
-    return double2(a * radial + 2.0 * p1 * a * b + p2 * (r2 + 2.0 * a * a),
+    return real2(a * radial + 2.0 * p1 * a * b + p2 * (r2 + 2.0 * a * a),
                    b * radial + 2.0 * p2 * a * b + p1 * (r2 + 2.0 * b * b));
 }
 
 // Squared reprojection error in pixels (COLMAP's CalculateSquaredReprojectionError as Keystone
-// runs it: infinite unless the depth exceeds the double epsilon).
-double squaredError(StructuredBuffer<double> params, StructuredBuffer<double> poses, StructuredBuffer<uint> image_camera,
-                    uint model, uint image, double2 xy, double3 x)
+// runs it: infinite unless the depth exceeds the real epsilon).
+real squaredError(StructuredBuffer<real> params, StructuredBuffer<real> poses, StructuredBuffer<uint> image_camera,
+                    uint model, uint image, real2 xy, real3 x)
 {
-    double3 p = toCamera(loadPose64(poses, image), x);
+    real3 p = toCamera(loadPose64(poses, image), x);
     if (!(p.z > 2.220446049250313e-16))
         return 1.0e30;
     Lens64 lens = loadLens64(params, image_camera[image], model);
-    double4 dm;
-    double2 m = distort64(lens, p.xy / p.z, dm);
-    double2 d = lens.f * m + lens.c - xy;
+    real4 dm;
+    real2 m = distort64(lens, p.xy / p.z, dm);
+    real2 d = lens.f * m + lens.c - xy;
     return d.x * d.x + d.y * d.y;
 }
 
-void splitBits(double value, out uint lo, out uint hi) { asuint(value, lo, hi); }
+#ifdef SFM_DF64
+// Canonical df64 pairs compare lexicographically in (hi, lo). hi is non-negative for
+// the non-negative errors here, so its bits are monotonic as-is; signed lo needs the
+// total-ordering flip (sign set: complement, else set the sign bit).
+void splitBits(real value, out uint lo, out uint hi)
+{
+    hi = asuint(value.hi);
+    uint u = asuint(value.lo);
+    lo = (u & 0x80000000u) != 0u ? ~u : u | 0x80000000u;
+}
+#else
+void splitBits(real value, out uint lo, out uint hi) { asuint(value, lo, hi); }
+#endif
 
-double2 loadXY(StructuredBuffer<double> kp_xy, uint k) { return double2(kp_xy[2 * k], kp_xy[2 * k + 1]); }
+real2 loadXY(StructuredBuffer<real> kp_xy, uint k) { return real2(kp_xy[2 * k], kp_xy[2 * k + 1]); }
 
 // Unit camera-frame rays of keypoints (COLMAP's CamRayFromImg): float undistortion, then Newton
-// steps in double; (0, 0, 1) and not valid where the undistortion fails.
+// steps in real; (0, 0, 1) and not valid where the undistortion fails.
 [shader("compute")]
 [numthreads(GROUP, 1, 1)]
 void computeRays(
     uint3 _group: SV_GroupID, uint _lane: SV_GroupIndex,
     StructuredBuffer<float> params,
-    StructuredBuffer<double> params64,
+    StructuredBuffer<real> params64,
     StructuredBuffer<uint> kp_image,
     StructuredBuffer<uint> image_camera,
-    StructuredBuffer<double> kp_xy,
-    RWStructuredBuffer<double> rays,
+    StructuredBuffer<real> kp_xy,
+    RWStructuredBuffer<real> rays,
     RWStructuredBuffer<uint> ray_valid,
     uniform uint model,
     uniform uint count, uniform uint _groups_x)
@@ -175,26 +187,28 @@ void computeRays(
     if (k >= count) return;
     uint camera = image_camera[kp_image[k]];
     Lens64 lens = loadLens64(params64, camera, model);
-    double2 m0 = (loadXY(kp_xy, k) - lens.c) / lens.f;
-    double2 x = m0;
+    real2 m0 = (loadXY(kp_xy, k) - lens.c) / lens.f;
+    real2 x = m0;
     bool ok = true;
     if (numExtra(model) != 0u)
     {
         Lens lens32 = loadLens(params, camera, model);
-        x = double2(undistort(lens32, float2(m0), ok));
+        // Component-wise narrowing and widening: valid for double and df64 alike.
+        float2 u32 = undistort(lens32, float2(float(m0.x), float(m0.y)), ok);
+        x = real2(u32.x, u32.y);
         [ForceUnroll]
         for (uint it = 0; it < 3; it++)
         {
-            double4 dm;
-            double2 r = distort64(lens, x, dm) - m0;
-            double det = dm.x * dm.w - dm.y * dm.z;
-            x -= double2(dm.w * r.x - dm.y * r.y, dm.x * r.y - dm.z * r.x) / det;
+            real4 dm;
+            real2 r = distort64(lens, x, dm) - m0;
+            real det = dm.x * dm.w - dm.y * dm.z;
+            x -= real2(dm.w * r.x - dm.y * r.y, dm.x * r.y - dm.z * r.x) / det;
         }
         ok = ok && dfinite(x.x) && dfinite(x.y);
     }
-    double3 ray = double3(0.0, 0.0, 1.0);
+    real3 ray = real3(0.0, 0.0, 1.0);
     if (ok)
-        ray = double3(x, 1.0) * invSqrt(x.x * x.x + x.y * x.y + 1.0);
+        ray = real3(x, 1.0) * invSqrt(x.x * x.x + x.y * x.y + 1.0);
     rays[3 * k] = ray.x;
     rays[3 * k + 1] = ray.y;
     rays[3 * k + 2] = ray.z;
@@ -202,8 +216,8 @@ void computeRays(
 }
 
 // Keystone's state.angular_errors, squared: huge where the ray is not valid.
-double keypointAngularSq(StructuredBuffer<double> poses, StructuredBuffer<double> rays, StructuredBuffer<uint> ray_valid,
-                         StructuredBuffer<uint> kp_image, uint k, double3 x)
+real keypointAngularSq(StructuredBuffer<real> poses, StructuredBuffer<real> rays, StructuredBuffer<uint> ray_valid,
+                         StructuredBuffer<uint> kp_image, uint k, real3 x)
 {
     if (ray_valid[k] == 0)
         return 1.0e30;
@@ -331,16 +345,16 @@ void waveContinue(
     StructuredBuffer<uint> kp_image,
     StructuredBuffer<uint> corr_ptr,
     StructuredBuffer<uint> corr_target,
-    StructuredBuffer<double> poses,
-    StructuredBuffer<double> rays,
+    StructuredBuffer<real> poses,
+    StructuredBuffer<real> rays,
     StructuredBuffer<uint> ray_valid,
-    StructuredBuffer<double> xyz,
+    StructuredBuffer<real> xyz,
     StructuredBuffer<uint> winner,
     RWStructuredBuffer<int> point_of,
     RWStructuredBuffer<uint> set_size,
     RWStructuredBuffer<uint> set_flag,
     RWStructuredBuffer<uint> counters,
-    uniform double max_sq,
+    uniform real max_sq,
     uniform uint count, uniform uint _groups_x)
 {
     uint3 tid = uint3((_group.y * _groups_x + _group.x) * GROUP + _lane, 0, 0);
@@ -354,7 +368,7 @@ void waveContinue(
     }
     if (point_of[k] < 0)
     {
-        double best = 0.0;
+        real best = 0.0;
         int best_point = -1;
         for (uint e = corr_ptr[k]; e < corr_ptr[k + 1]; e++)
         {
@@ -362,7 +376,7 @@ void waveContinue(
             int p = point_of[t];
             if (p < 0 || !usableKeypoint(usable, kp_image, t))
                 continue;
-            double err = keypointAngularSq(poses, rays, ray_valid, kp_image, k, loadD3(xyz, uint(p)));
+            real err = keypointAngularSq(poses, rays, ray_valid, kp_image, k, loadD3(xyz, uint(p)));
             if (err <= max_sq && (best_point < 0 || err < best))
             {
                 best = err;
@@ -433,8 +447,8 @@ void addPoints(
     StructuredBuffer<uint> inlier,
     StructuredBuffer<uint> set_success,
     StructuredBuffer<uint> set_rank,
-    StructuredBuffer<double> set_point,
-    RWStructuredBuffer<double> xyz,
+    StructuredBuffer<real> set_point,
+    RWStructuredBuffer<real> xyz,
     RWStructuredBuffer<uint> alive,
     RWStructuredBuffer<int> point_of,
     RWStructuredBuffer<uint> remaining,
@@ -502,7 +516,7 @@ void keepOutliers(
 // --- choosing the best candidate per keypoint ----------------------------------------------------
 
 // Pass 0, 1, 2 of the lexicographic minimum of (error, index) at best[3 key + ...].
-void offerBest(RWStructuredBuffer<uint> best, uint key, double error, uint index, uint phase)
+void offerBest(RWStructuredBuffer<uint> best, uint key, real error, uint index, uint phase)
 {
     uint lo, hi;
     splitBits(error, lo, hi);
@@ -567,16 +581,16 @@ void retriangulateWave(
     uint3 _group: SV_GroupID, uint _lane: SV_GroupIndex,
     StructuredBuffer<uint2> matches,
     StructuredBuffer<int> point_of,
-    StructuredBuffer<double> poses,
-    StructuredBuffer<double> rays,
+    StructuredBuffer<real> poses,
+    StructuredBuffer<real> rays,
     StructuredBuffer<uint> ray_valid,
     StructuredBuffer<uint> kp_image,
-    StructuredBuffer<double> xyz,
+    StructuredBuffer<real> xyz,
     RWStructuredBuffer<uint> pending,
     RWStructuredBuffer<uint> state,
     RWStructuredBuffer<uint> owner,
     RWStructuredBuffer<uint> best,
-    uniform double max_sq,
+    uniform real max_sq,
     uniform uint phase,
     uniform uint count, uniform uint _groups_x)
 {
@@ -608,7 +622,7 @@ void retriangulateWave(
     int p = pa >= 0 ? pa : pb;
     if (phase == 0)
         pending[m] = 0;
-    double err = keypointAngularSq(poses, rays, ray_valid, kp_image, k, loadD3(xyz, uint(p)));
+    real err = keypointAngularSq(poses, rays, ray_valid, kp_image, k, loadD3(xyz, uint(p)));
     if (err <= max_sq)
     {
         if (phase == 0)
@@ -692,16 +706,16 @@ void completeOffer(
     StructuredBuffer<uint> frontier,
     StructuredBuffer<uint> usable,
     StructuredBuffer<uint> kp_image,
-    StructuredBuffer<double> kp_xy,
+    StructuredBuffer<real> kp_xy,
     StructuredBuffer<uint> corr_ptr,
     StructuredBuffer<uint> corr_target,
     StructuredBuffer<int> point_of,
-    StructuredBuffer<double> params64,
-    StructuredBuffer<double> poses,
+    StructuredBuffer<real> params64,
+    StructuredBuffer<real> poses,
     StructuredBuffer<uint> image_camera,
-    StructuredBuffer<double> xyz,
+    StructuredBuffer<real> xyz,
     RWStructuredBuffer<uint> best,
-    uniform double max_sq,
+    uniform real max_sq,
     uniform uint model,
     uniform uint phase,
     uniform uint count, uniform uint _groups_x)
@@ -710,13 +724,13 @@ void completeOffer(
     uint k = tid.x;
     if (k >= count || frontier[k] == 0) return;
     int p = point_of[k];
-    double3 x = loadD3(xyz, uint(p));
+    real3 x = loadD3(xyz, uint(p));
     for (uint e = corr_ptr[k]; e < corr_ptr[k + 1]; e++)
     {
         uint t = corr_target[e];
         if (point_of[t] >= 0 || !usableKeypoint(usable, kp_image, t))
             continue;
-        double err = squaredError(params64, poses, image_camera, model, kp_image[t], loadXY(kp_xy, t), x);
+        real err = squaredError(params64, poses, image_camera, model, kp_image[t], loadXY(kp_xy, t), x);
         if (err <= max_sq)
             offerBest(best, t, err, uint(p), phase);
     }
@@ -788,16 +802,16 @@ void markBad(
     uint3 _group: SV_GroupID, uint _lane: SV_GroupIndex,
     StructuredBuffer<int> point_of,
     StructuredBuffer<uint> kp_image,
-    StructuredBuffer<double> kp_xy,
-    StructuredBuffer<double> params64,
-    StructuredBuffer<double> poses,
+    StructuredBuffer<real> kp_xy,
+    StructuredBuffer<real> params64,
+    StructuredBuffer<real> poses,
     StructuredBuffer<uint> image_camera,
-    StructuredBuffer<double> xyz,
+    StructuredBuffer<real> xyz,
     RWStructuredBuffer<uint> bad,
     RWStructuredBuffer<uint> length,
     RWStructuredBuffer<uint> num_bad,
     RWStructuredBuffer<uint> counters,
-    uniform double max_sq,
+    uniform real max_sq,
     uniform uint model,
     uniform uint mode,
     uniform uint count, uniform uint _groups_x)
@@ -811,7 +825,7 @@ void markBad(
         bad[k] = 0;
         return;
     }
-    double3 x = loadD3(xyz, uint(p));
+    real3 x = loadD3(xyz, uint(p));
     uint image = kp_image[k];
     bool is_bad;
     if (mode == 0)
@@ -896,21 +910,21 @@ void angleKill(
     StructuredBuffer<uint> point_ptr,
     StructuredBuffer<uint> observed,
     StructuredBuffer<uint> kp_image,
-    StructuredBuffer<double> poses,
-    StructuredBuffer<double> xyz,
+    StructuredBuffer<real> poses,
+    StructuredBuffer<real> xyz,
     RWStructuredBuffer<uint> alive,
     RWStructuredBuffer<uint> counters,
-    uniform double cos2_min,
+    uniform real cos2_min,
     uniform uint count, uniform uint _groups_x)
 {
     uint3 tid = uint3((_group.y * _groups_x + _group.x) * GROUP + _lane, 0, 0);
     uint p = tid.x;
     if (p >= count || alive[p] == 0) return;
-    double3 x = loadD3(xyz, p);
+    real3 x = loadD3(xyz, p);
     uint start = point_ptr[p], end = point_ptr[p + 1];
     for (uint i = start; i < end; i++)
     {
-        double3 ci = centreOf(loadPose64(poses, kp_image[observed[i]]));
+        real3 ci = centreOf(loadPose64(poses, kp_image[observed[i]]));
         for (uint j = i + 1; j < end; j++)
         {
             if (angleOk(ci, centreOf(loadPose64(poses, kp_image[observed[j]])), x, cos2_min))
@@ -929,24 +943,24 @@ void trackAngle(
     StructuredBuffer<uint> point_ptr,
     StructuredBuffer<uint> observed,
     StructuredBuffer<uint> kp_image,
-    StructuredBuffer<double> poses,
-    StructuredBuffer<double> xyz,
+    StructuredBuffer<real> poses,
+    StructuredBuffer<real> xyz,
     RWStructuredBuffer<float> angle,
     uniform uint count, uniform uint _groups_x)
 {
     uint3 tid = uint3((_group.y * _groups_x + _group.x) * GROUP + _lane, 0, 0);
     uint p = tid.x;
     if (p >= count) return;
-    double3 x = loadD3(xyz, p);
+    real3 x = loadD3(xyz, p);
     uint start = point_ptr[p], end = point_ptr[p + 1];
     float largest = 0.0;
     for (uint i = start; i < end; i++)
     {
-        double3 a = x - centreOf(loadPose64(poses, kp_image[observed[i]]));
+        real3 a = x - centreOf(loadPose64(poses, kp_image[observed[i]]));
         for (uint j = i + 1; j < end; j++)
         {
-            double3 b = x - centreOf(loadPose64(poses, kp_image[observed[j]]));
-            double3 c = cross3(a, b);
+            real3 b = x - centreOf(loadPose64(poses, kp_image[observed[j]]));
+            real3 c = cross3(a, b);
             float theta = atan2(float(dsqrt(dot3(c, c))), float(dot3(a, b)));
             largest = max(largest, min(theta, 3.14159265f - theta));
         }
@@ -956,15 +970,15 @@ void trackAngle(
 
 // --- merge_tracks ---------------------------------------------------------------------------
 
-double3 mergedPosition(double3 xa, double3 xb, uint length_a, uint length_b)
+real3 mergedPosition(real3 xa, real3 xb, uint length_a, uint length_b)
 {
-    double la = double(length_a), lb = double(length_b);
+    real la = real(length_a), lb = real(length_b);
     return (la * xa + lb * xb) / (la + lb);
 }
 
 bool allWithin(StructuredBuffer<uint> point_ptr, StructuredBuffer<uint> observed, StructuredBuffer<uint> kp_image,
-               StructuredBuffer<double> kp_xy, StructuredBuffer<double> params64, StructuredBuffer<double> poses,
-               StructuredBuffer<uint> image_camera, uint model, uint p, double3 x, double max_sq)
+               StructuredBuffer<real> kp_xy, StructuredBuffer<real> params64, StructuredBuffer<real> poses,
+               StructuredBuffer<uint> image_camera, uint model, uint p, real3 x, real max_sq)
 {
     for (uint i = point_ptr[p]; i < point_ptr[p + 1]; i++)
     {
@@ -991,15 +1005,15 @@ void mergeCandidates(
     StructuredBuffer<uint> observed,
     StructuredBuffer<uint> length,
     StructuredBuffer<uint> kp_image,
-    StructuredBuffer<double> kp_xy,
-    StructuredBuffer<double> params64,
-    StructuredBuffer<double> poses,
+    StructuredBuffer<real> kp_xy,
+    StructuredBuffer<real> params64,
+    StructuredBuffer<real> poses,
     StructuredBuffer<uint> image_camera,
-    StructuredBuffer<double> xyz,
+    StructuredBuffer<real> xyz,
     RWStructuredBuffer<uint2> accepted,
     RWStructuredBuffer<uint> first,
     RWStructuredBuffer<uint> counters,
-    uniform double max_sq,
+    uniform real max_sq,
     uniform uint model,
     uniform uint capacity,
     uniform uint count, uniform uint _groups_x)
@@ -1018,7 +1032,7 @@ void mergeCandidates(
         uint b = uint(pb);
         if (active[b] != 0 && b < a)
             continue;
-        double3 x = mergedPosition(loadD3(xyz, min(a, b)), loadD3(xyz, max(a, b)), length[min(a, b)], length[max(a, b)]);
+        real3 x = mergedPosition(loadD3(xyz, min(a, b)), loadD3(xyz, max(a, b)), length[min(a, b)], length[max(a, b)]);
         if (!allWithin(point_ptr, observed, kp_image, kp_xy, params64, poses, image_camera, model, a, x, max_sq)
             || !allWithin(point_ptr, observed, kp_image, kp_xy, params64, poses, image_camera, model, b, x, max_sq))
             continue;
@@ -1103,7 +1117,7 @@ void mergeApply(
     StructuredBuffer<uint> flag,
     StructuredBuffer<uint> rank,
     StructuredBuffer<uint> length,
-    RWStructuredBuffer<double> xyz,
+    RWStructuredBuffer<real> xyz,
     RWStructuredBuffer<uint> alive,
     RWStructuredBuffer<uint> chain,
     RWStructuredBuffer<uint> new_id,
@@ -1116,8 +1130,8 @@ void mergeApply(
     if (a >= count || flag[a] == 0) return;
     uint b = partner[a];
     uint id = base + rank[a];
-    double3 x = mergedPosition(double3(xyz[3 * a], xyz[3 * a + 1], xyz[3 * a + 2]),
-                               double3(xyz[3 * b], xyz[3 * b + 1], xyz[3 * b + 2]), length[a], length[b]);
+    real3 x = mergedPosition(real3(xyz[3 * a], xyz[3 * a + 1], xyz[3 * a + 2]),
+                               real3(xyz[3 * b], xyz[3 * b + 1], xyz[3 * b + 2]), length[a], length[b]);
     xyz[3 * id] = x.x;
     xyz[3 * id + 1] = x.y;
     xyz[3 * id + 2] = x.z;
@@ -1172,8 +1186,8 @@ void compactPoints(
     uint3 _group: SV_GroupID, uint _lane: SV_GroupIndex,
     StructuredBuffer<uint> alive,
     StructuredBuffer<uint> rank,
-    StructuredBuffer<double> xyz,
-    RWStructuredBuffer<double> next_xyz,
+    StructuredBuffer<real> xyz,
+    RWStructuredBuffer<real> next_xyz,
     RWStructuredBuffer<uint> new_id,
     uniform uint count, uniform uint _groups_x)
 {
