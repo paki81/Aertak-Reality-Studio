@@ -18,6 +18,7 @@ import numpy as np
 import slangpy as spy
 
 from engine.backend.compute.device import create_slang_session
+from engine.sfm.precision import real64_defines
 from engine.backend.compute.kernels import KernelLibrary
 from engine.backend.compute.passes import ComputePass
 from engine.sfm.reference import so3_exp
@@ -93,7 +94,7 @@ class BundleAdjustment:
         device = self.device = state.device
         self.double = device.has_feature(spy.Feature.double)
         library = state.kernels_library if self.double else KernelLibrary(
-            device, create_slang_session(device, {"SFM_NO_DOUBLE": "1"}))
+            device, create_slang_session(device, real64_defines(device)))
         self.k = BundleKernels(state.commands, library)._k
         self.commands = state.commands
         obs_image, obs_point = state.obs_image, state.obs_point
@@ -135,7 +136,7 @@ class BundleAdjustment:
         upload("free_params", "uint", self.free.astype(np.uint32) if self.free_count else np.zeros(1, np.uint32))
         self._parts(upload)
         n, p = max(self.size, 1), max(self.num_points, 1)
-        real = "double" if self.double else "float"
+        real = "double"  # 8 bytes per element on both paths: fp64 bits or df64 hi/lo pairs
         if self.implicit:
             self._block_parts(upload)
             dense = (("f", real, 2 * max(self.num_obs, 1)), ("ap", real, n), ("cg", real, 2),
@@ -349,7 +350,7 @@ class BundleAdjustment:
         self.last_cg = int(flags[1]) if self.implicit else 0
         self.cg_iterations += self.last_cg
         change = -float(b["scalars"].read(np.float32, 8)[CHANGE])
-        delta_y = b["dy"].read(np.float64 if self.double else np.float32, n).astype(np.float64)
+        delta_y = b["dy"].read(np.float64, n).astype(np.float64)
         if flags[0] or not np.isfinite(delta_y).all() or not np.isfinite(change):
             return None
         return delta_y, change

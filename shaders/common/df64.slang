@@ -40,17 +40,16 @@ extension df64
     __init(int h)
     {
         uint m = uint(h < 0 ? -h : h);
-        uint hp = m & 0xFFFFF000u;
-        hi = float(hp);
-        lo = float(m - hp);
+        this = df64(m);
         if (h < 0) { hi = -hi; lo = -lo; }
     }
     __implicit_conversion(100)
     __init(uint h)
     {
         uint hp = h & 0xFFFFF000u;
-        hi = float(hp);
-        lo = float(h - hp);
+        float a = float(hp), b = float(h - hp);
+        hi = a + b;
+        lo = b - (hi - a);
     }
     __implicit_conversion(300)
     __init(double h) { hi = float(h); lo = float(h - double(float(h))); }
@@ -67,15 +66,46 @@ extension float
 // low limb decides. Ported code uses these for hash-driven index selection only.
 extension uint
 {
-    __init(df64 x) { this = uint(x.hi); }
+    __init(df64 x)
+    {
+        float h = floor(x.hi);
+        this = uint(h) + uint(int(h == x.hi ? floor(x.lo) : 0.0f));
+    }
 }
 extension int
 {
-    __init(df64 x) { this = int(x.hi); }
+    __init(df64 x)
+    {
+        // double->int truncates toward zero: floor the magnitude, keep the sign.
+        bool neg = x.hi < 0.0f;
+        float m = neg ? -x.hi : x.hi;
+        float ml = neg ? -x.lo : x.lo;
+        float h = floor(m);
+        uint u = uint(h) + uint(int(h == m ? floor(ml) : 0.0f));
+        this = neg ? -int(u) : int(u);
+    }
 }
 
 // Host doubles are packed as hi = float(x), lo = float(x - double(hi)); this joins them.
 df64 df64_join(float hi, float lo) { return df64_make(hi, lo); }
+
+// int64 conversions for fixed-point atomics. The value is split at the natural hi/lo seam:
+// each float half truncates exactly, and the total error is at most one integer unit — far
+// below the 0.5 quantum of the rounding the callers apply beforehand.
+int64_t df64_to_int64(df64 x)
+{
+    return int64_t(x.hi) + int64_t(x.lo);
+}
+
+// Inverse: exact decomposition into a high 32-bit part shifted by 2^32 plus the low word.
+// df64's ~49-bit mantissa rounds the lowest bits of a full-range int64, same order as the
+// precision of the emulation itself.
+df64 df64_from_int64(int64_t v)
+{
+    int hi32 = int(v >> 32);
+    uint lo32 = uint(uint64_t(v) & 0xffffffffUL);
+    return df64(hi32) * df64(4294967296.0) + df64(lo32);
+}
 
 float df64_to_float(df64 x) { return x.hi; }
 
@@ -185,8 +215,8 @@ df64 df64_sqrt(df64 x)
 
 bool df64_lt(df64 x, df64 y) { return x.hi < y.hi || (x.hi == y.hi && x.lo < y.lo); }
 bool df64_gt(df64 x, df64 y) { return x.hi > y.hi || (x.hi == y.hi && x.lo > y.lo); }
-bool df64_le(df64 x, df64 y) { return !df64_gt(x, y); }
-bool df64_ge(df64 x, df64 y) { return !df64_lt(x, y); }
+bool df64_le(df64 x, df64 y) { return x.hi < y.hi || (x.hi == y.hi && x.lo <= y.lo); }
+bool df64_ge(df64 x, df64 y) { return x.hi > y.hi || (x.hi == y.hi && x.lo >= y.lo); }
 bool df64_eq(df64 x, df64 y) { return x.hi == y.hi && x.lo == y.lo; }
 
 // --- operator overloads ---------------------------------------------------------
@@ -275,6 +305,46 @@ void operator-=(inout df64_4 a, df64_4 b) { a = a - b; }
 
 df64 df64_2_dot(df64_2 a, df64_2 b) { return a.x * b.x + a.y * b.y; }
 df64 df64_3_dot(df64_3 a, df64_3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+// --- 3x3 matrix form ---------------------------------------------------------------
+// Rows as df64_3, matching the real3x3 usage of the SfM bundle adjustment: construction
+// row-major, element access, division by a scalar and the matrix-vector product.
+
+struct df64_mat3
+{
+    df64_3 r0, r1, r2;
+    __init(df64_3 r0_, df64_3 r1_, df64_3 r2_) { r0 = r0_; r1 = r1_; r2 = r2_; }
+};
+
+df64_mat3 df64_mat3_make(df64 m00, df64 m01, df64 m02, df64 m10, df64 m11, df64 m12,
+                         df64 m20, df64 m21, df64 m22)
+{
+    return df64_mat3(df64_3(m00, m01, m02), df64_3(m10, m11, m12), df64_3(m20, m21, m22));
+}
+
+// Element (row, col): the rows are contiguous in the construction order.
+df64 df64_mat3_at(df64_mat3 m, uint row, uint col)
+{
+    df64_3 r = row == 0 ? m.r0 : (row == 1 ? m.r1 : m.r2);
+    return col == 0 ? r.x : (col == 1 ? r.y : r.z);
+}
+
+void df64_mat3_set(inout df64_mat3 m, uint row, uint col, df64 v)
+{
+    if (row == 0) { if (col == 0) m.r0.x = v; else if (col == 1) m.r0.y = v; else m.r0.z = v; }
+    else if (row == 1) { if (col == 0) m.r1.x = v; else if (col == 1) m.r1.y = v; else m.r1.z = v; }
+    else { if (col == 0) m.r2.x = v; else if (col == 1) m.r2.y = v; else m.r2.z = v; }
+}
+
+df64_mat3 df64_mat3_div(df64_mat3 m, df64 s)
+{
+    return df64_mat3(m.r0 / s, m.r1 / s, m.r2 / s);
+}
+
+df64_3 df64_mat3_mul(df64_mat3 m, df64_3 v)
+{
+    return df64_3(df64_3_dot(m.r0, v), df64_3_dot(m.r1, v), df64_3_dot(m.r2, v));
+}
 
 // --- host packing ---------------------------------------------------------------
 // A host float64 x is stored as two consecutive floats: hi = float(x) at the even
