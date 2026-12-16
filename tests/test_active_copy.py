@@ -25,7 +25,7 @@ def _uint_buffer(device, values: np.ndarray, *, indirect: bool = False):
     if indirect:
         usage |= spy.BufferUsage.indirect_argument
     buffer = spy.Tensor.empty(device=device, dtype="uint", shape=values.shape, usage=usage)
-    buffer.copy_from_numpy(values)
+    buffer.storage.copy_from_numpy(values)
     return buffer
 
 
@@ -58,7 +58,7 @@ def test_copy_live_records_bit_exact(copy_gpu, soa, record_words, count) -> None
             source.reshape(record_words, capacity)[:, :live]
     else:
         expected[:live * record_words] = source[:live * record_words]
-    np.testing.assert_array_equal(dst.to_numpy().view(np.uint32), expected)
+    np.testing.assert_array_equal(dst.storage.to_numpy().view(np.uint32), expected)
 
 
 def test_copy_dispatch_exceeds_one_dimension(copy_gpu) -> None:
@@ -73,7 +73,7 @@ def test_copy_dispatch_exceeds_one_dimension(copy_gpu) -> None:
                    record_words=words, max_splats=count)
     runtime.wait_for_submit(runtime.submit(batch))
     groups = (count * words + 255) // 256
-    np.testing.assert_array_equal(args.to_numpy(),
+    np.testing.assert_array_equal(args.storage.to_numpy().view(np.uint32),
                                   np.array([65535, (groups + 65534) // 65535, 1], np.uint32))
 
 
@@ -101,4 +101,4 @@ def test_copy_soa_batch_at_destination_offset(copy_gpu, first_plane, planes, cou
     expected = original.reshape(total_planes, capacity).copy()
     live = min(count, capacity)
     expected[first_plane:first_plane + planes, :live] = source.reshape(planes, capacity)[:, :live]
-    np.testing.assert_array_equal(dst.to_numpy().view(np.uint32), expected.ravel())
+    np.testing.assert_array_equal(dst.storage.to_numpy().view(np.uint32), expected.ravel())

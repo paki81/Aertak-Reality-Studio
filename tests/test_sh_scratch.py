@@ -146,22 +146,22 @@ def test_batched_planes_preserve_all_bits_and_dead_tails(sh_pipeline, kind, live
     # Include representations that must never be canonicalized as floating values.
     original[:, 0] = np.resize(np.array([0, 0x80000000, 0x7F800000,
                                         0x7FC01234, 1, 0xDEADBEEF], np.uint32), planes)
-    b.sh.adam_rest.copy_from_numpy(original.ravel())
-    b.scan.total.copy_from_numpy(np.array([live], np.uint32))
+    b.sh.adam_rest.storage.copy_from_numpy(original.ravel())
+    b.scan.total.storage.copy_from_numpy(np.array([live], np.uint32))
     if kind == "compaction":
         selected = np.sort(rng.choice(capacity, live, replace=False))
         mask = np.zeros(capacity, np.uint32)
         mask[selected] = 1
         scan = (np.cumsum(mask, dtype=np.uint32) - mask).astype(np.uint32)
-        b.densification.valid_mask.copy_from_numpy(mask)
-        b.scan.work.copy_from_numpy(scan)
+        b.densification.valid_mask.storage.copy_from_numpy(mask)
+        b.scan.work.storage.copy_from_numpy(scan)
         kernel = pipeline.kernels.kernel(*SimpleDensifier.KERNELS["scatter_compact_adam_rest"])
         permutation = dict(valid_mask=b.densification.valid_mask.storage, scan=b.scan.work.storage)
     else:
         selected = rng.permutation(live)
         indices = np.zeros(b.max_sort_pairs, np.uint32)
         indices[:live] = selected
-        b.sort.values.copy_from_numpy(indices)
+        b.sort.values.storage.copy_from_numpy(indices)
         kernel = pipeline.kernels.kernel(*MortonReorder.KERNELS["scatter_adam_rest"])
         permutation = dict(sorted_values=b.sort.values.storage, count_buf=b.scan.total.storage)
     expected = original.copy()
@@ -174,7 +174,7 @@ def test_batched_planes_preserve_all_bits_and_dead_tails(sh_pipeline, kind, live
     pipeline.runtime.wait_for_idle()
 
     assert b.densification.scratch_arena.capacity_bytes == capacity * 112
-    np.testing.assert_array_equal(b.sh.adam_rest.to_numpy().view(np.uint32), expected.ravel())
+    np.testing.assert_array_equal(b.sh.adam_rest.storage.to_numpy().view(np.uint32), expected.ravel())
 
 
 @pytest.mark.parametrize("kind", ["simple", "structure", "morton"])
@@ -193,8 +193,8 @@ def test_production_reorders_keep_every_coefficient_and_moment(sh_pipeline, kind
     rest = rng.standard_normal((capacity, b.sh.rest_floats)).astype(np.float32)
     features = pack_features_rest(rest)
     moments = rng.integers(0, 2**32, (b.sh.rest_floats * 2, capacity), dtype=np.uint32)
-    b.sh.features_rest.copy_from_numpy(features)
-    b.sh.adam_rest.copy_from_numpy(moments.ravel())
+    b.sh.features_rest.storage.copy_from_numpy(features)
+    b.sh.adam_rest.storage.copy_from_numpy(moments.ravel())
     if kind == "simple":
         pipeline.simple_densifier.run(DensifyConfig(), allow_scale_prune=False)
     elif kind == "structure":
@@ -202,17 +202,17 @@ def test_production_reorders_keep_every_coefficient_and_moment(sh_pipeline, kind
     else:
         pipeline.morton.reorder(np.full(3, -2, np.float32), np.full(3, 2, np.float32))
     pipeline.runtime.wait_for_idle()
-    count = int(b.primitive.active_count.to_numpy()[0])
+    count = int(b.primitive.active_count.storage.to_numpy().view(np.uint32)[0])
     expected_count = n if kind == "morton" else int(np.count_nonzero(opacity >= 0.005))
     assert count == expected_count
-    gaussians = b.primitive.values.to_numpy().view(np.float32).reshape(capacity, GAUSSIAN_FLOAT_COUNT)
+    gaussians = b.primitive.values.storage.to_numpy().view(np.float32).reshape(capacity, GAUSSIAN_FLOAT_COUNT)
     source_slots = gaussians[:count, 11].astype(np.intp)
     assert np.unique(source_slots).size == count
     if kind != "morton":
         np.testing.assert_array_equal(source_slots, np.flatnonzero(opacity >= 0.005))
     expected_moments = moments.copy()
     expected_moments[:, :count] = moments[:, source_slots]
-    np.testing.assert_array_equal(b.sh.adam_rest.to_numpy().view(np.uint32), expected_moments.ravel())
+    np.testing.assert_array_equal(b.sh.adam_rest.storage.to_numpy().view(np.uint32), expected_moments.ravel())
     expected_features = features.reshape(capacity, b.sh.feat_uints).copy()
     expected_features[:count] = expected_features[source_slots].copy()
-    np.testing.assert_array_equal(b.sh.features_rest.to_numpy().view(np.uint32), expected_features.ravel())
+    np.testing.assert_array_equal(b.sh.features_rest.storage.to_numpy().view(np.uint32), expected_features.ravel())

@@ -175,4 +175,4 @@ def test_untracked_step_leaves_the_screen_gradient_alone(gpu_device) -> None:
     for name in ("visibility_count", "grad_mean_2d_mag"):
         np.testing.assert_array_equal(untracked[name], tracked[name], err_msg=name)
     for buffer in (pipeline.buffers.gradients.screen_x, pipeline.buffers.gradients.screen_y):
-        assert not np.frombuffer(buffer.to_numpy().tobytes(), dtype=np.int64).any()
+        assert not np.frombuffer(buffer.storage.to_numpy().tobytes(), dtype=np.int64).any()

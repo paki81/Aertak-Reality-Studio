@@ -36,7 +36,7 @@ def test_structure_allocation_is_optional_and_zeroed(gpu_device, monkeypatch):
             eta = pipeline.buffers.eta
             assert eta is not None
             for buffer in [eta.n_total, *eta.components.values()]:
-                np.testing.assert_array_equal(buffer.to_numpy(), np.zeros(7, np.uint32))
+                np.testing.assert_array_equal(buffer.storage.to_numpy().view(np.uint32), np.zeros(7, np.uint32))
         else:
             assert pipeline.buffers.eta is None
             assert not hasattr(pipeline.buffers, "split_factor_x")

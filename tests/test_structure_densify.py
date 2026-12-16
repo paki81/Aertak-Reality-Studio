@@ -31,7 +31,7 @@ def _setup(gpu_device, max_splats: int = 256, sh_degree: int = 0) -> TestPipelin
 
 
 def _count(p: TestPipeline) -> int:
-    return int(p.buffers.primitive.active_count.to_numpy().view(np.uint32)[0])
+    return int(p.buffers.primitive.active_count.storage.to_numpy().view(np.uint32)[0])
 
 
 def _count_actions(p: TestPipeline, pre_count: int) -> dict[str, int]:
@@ -42,7 +42,7 @@ def _count_actions(p: TestPipeline, pre_count: int) -> dict[str, int]:
     the GPU themselves. ``pre_count`` is the count BEFORE the densify so we
     only look at the pre-densify slots (post-densify slots include appended
     children, whose action tag is stale KEEP)."""
-    raw = p.buffers.densification.actions.to_numpy()
+    raw = p.buffers.densification.actions.storage.to_numpy().view(np.uint32)
     a = np.frombuffer(raw.tobytes(), dtype=np.uint32)[:pre_count]
     return {
         "n_keep":  int((a == 0).sum()),
@@ -65,7 +65,7 @@ def _set_eta(p: TestPipeline, idx: int, *, n_total: int,
     def w(buf, val, dtype=np.uint32):
         a = np.zeros(N, dtype=dtype)
         a[idx] = val
-        buf.copy_from_numpy(a)
+        buf.storage.copy_from_numpy(a)
 
     w(b.eta.n_total, n_total)
     w(b.eta.components["n_high"], n_high)
@@ -82,7 +82,7 @@ def _set_eta(p: TestPipeline, idx: int, *, n_total: int,
     w(b.densification.visibility_count, vis)
     a = np.zeros(N, dtype=fmt.dtype)
     a[idx] = mag
-    b.densification.grad_mean_2d_mag.copy_from_numpy(a)
+    b.densification.grad_mean_2d_mag.storage.copy_from_numpy(a)
 
 
 def _one_gaussian(p: TestPipeline, scale=0.1, opacity=0.9) -> None:
@@ -138,7 +138,7 @@ def test_small_gaussian_clones_not_splits(gpu_device) -> None:
     assert _count(p) == 2, f"clone should append exactly 1 duplicate, got {_count(p)}"
 
     # The clone is an exact duplicate of the parent (same first-14 floats).
-    g = np.frombuffer(p.buffers.primitive.values.to_numpy().tobytes(),
+    g = np.frombuffer(p.buffers.primitive.values.storage.to_numpy().tobytes(),
                       dtype=np.float32).reshape(-1, 14)
     assert np.allclose(g[0], g[1]), "clone is not an exact duplicate of the parent"
 
@@ -211,7 +211,7 @@ def test_full_grid_parallel_children_and_fresh_moments(gpu_device, sh_degree) ->
     if sh_degree:
         rest = np.arange(p.buffers.sh.rest_floats, dtype=np.float32)[None, :] * 0.01
         p.primitives.write_features_rest(rest)
-        p.buffers.sh.adam_rest.copy_from_numpy(
+        p.buffers.sh.adam_rest.storage.copy_from_numpy(
             np.full(p.max_splats * p.buffers.sh.rest_floats * 2, 0x3F800000, np.uint32))
     cfg = StructureConfig(ks_scale_power=1.2, opacity_cap=0, max_split_factor=8)
     stats = p.structure_densifier.densify(cfg)
@@ -221,14 +221,14 @@ def test_full_grid_parallel_children_and_fresh_moments(gpu_device, sh_degree) ->
     np.testing.assert_allclose(g[:, 3:6], expected_scale, atol=1e-6)
     assert np.unique(g[:, :3], axis=0).shape[0] == 512
     np.testing.assert_allclose(g[:, :3].mean(axis=0), [0, 0, 3], atol=1e-6)
-    adam = p.buffers.adam.state.to_numpy().view(np.float32).reshape(p.max_splats, -1)
+    adam = p.buffers.adam.state.storage.to_numpy().view(np.float32).reshape(p.max_splats, -1)
     assert np.all(adam[:512] == 0)
     if sh_degree:
-        packed = p.buffers.sh.features_rest.to_numpy().view(np.uint32)
+        packed = p.buffers.sh.features_rest.storage.to_numpy().view(np.uint32)
         features = unpack_features_rest(
             packed[:512 * p.buffers.sh.feat_uints], 512, p.buffers.sh.rest_floats)
         np.testing.assert_array_equal(features, np.repeat(features[:1], 512, axis=0))
-        moments = p.buffers.sh.adam_rest.to_numpy().view(np.uint32).reshape(-1, p.max_splats)
+        moments = p.buffers.sh.adam_rest.storage.to_numpy().view(np.uint32).reshape(-1, p.max_splats)
         assert np.all(moments[:, :512] == 0)
 
 
@@ -279,7 +279,7 @@ def test_clones_count_toward_requested_tail_growth(gpu_device, capsys) -> None:
     _set_eta(p, 0, n_total=10, n_high=10, eta_max=(4, 2, 0.05))
     stats = p.structure_densifier.densify(StructureConfig(dense_scale=0.2))
     assert _count(p) == 1 and stats["overbudget"]
-    assert int(p.buffers.structure.children_sum.to_numpy()[0]) == 1
+    assert int(p.buffers.structure.children_sum.storage.to_numpy().view(np.uint32)[0]) == 1
     assert "requested 1 new children" in capsys.readouterr().out
 
 
@@ -295,21 +295,21 @@ def test_candidate_compaction_partial_wave_and_reuse(gpu_device) -> None:
     b = p.buffers
     total = np.zeros(p.max_splats, np.uint32)
     total[:n] = 10
-    b.eta.n_total.copy_from_numpy(total)
-    b.eta.components["n_high"].copy_from_numpy(total)
-    b.eta.components["n_low"].copy_from_numpy(np.zeros_like(total))
+    b.eta.n_total.storage.copy_from_numpy(total)
+    b.eta.components["n_high"].storage.copy_from_numpy(total)
+    b.eta.components["n_low"].storage.copy_from_numpy(np.zeros_like(total))
     for axis in ("max_x", "max_y", "max_z"):
-        b.eta.components[axis].copy_from_numpy(total * 65536)
-    b.densification.visibility_count.copy_from_numpy((total > 0).astype(np.uint32))
+        b.eta.components[axis].storage.copy_from_numpy(total * 65536)
+    b.densification.visibility_count.storage.copy_from_numpy((total > 0).astype(np.uint32))
     fmt = fixed_point_format(p.slang_session)
-    b.densification.grad_mean_2d_mag.copy_from_numpy((total > 0).astype(fmt.dtype) * int(fmt.scale))
+    b.densification.grad_mean_2d_mag.storage.copy_from_numpy((total > 0).astype(fmt.dtype) * int(fmt.scale))
     p.structure_densifier.densify(StructureConfig(dense_scale=0.2))
     assert _count(p) == 514
-    assert int(b.structure.children_sum.to_numpy()[0]) == n
+    assert int(b.structure.children_sum.storage.to_numpy().view(np.uint32)[0]) == n
     p.structure_densifier.clear_scores()
     p.structure_densifier.densify(StructureConfig(dense_scale=0.2))
     assert _count(p) == 514
-    assert int(b.structure.children_sum.to_numpy()[0]) == 0
+    assert int(b.structure.children_sum.storage.to_numpy().view(np.uint32)[0]) == 0
 
 
 def test_full_controller_tick_includes_mip_timing_and_queue(gpu_device) -> None:
@@ -346,7 +346,7 @@ def test_full_controller_tick_includes_mip_timing_and_queue(gpu_device) -> None:
         outcome = controller.run(500, events, 1)
     assert outcome.kind == "structure" and _count(p) == 512
     assert queue.depth == 3  # densification, Morton, and the expensive Mip submit.
-    filters = p.buffers.primitive.filter_3d.to_numpy()
+    filters = p.buffers.primitive.filter_3d.storage.to_numpy().view(np.float32)
     assert np.all(filters[:512] > 0) and np.all(filters[512:] == 0)
     if timing.samples:
         markers = timing.samples[0]["markers_ms"]
@@ -414,7 +414,7 @@ def test_anisotropic_split_preserves_covariance(gpu_device) -> None:
 
     # Read back the 6 children: packed 14 floats each (mean[0:3], log_scale[3:6],
     # rot_quat[6:10], opacity[10], sh0[11:14]).
-    g = np.frombuffer(p.buffers.primitive.values.to_numpy().tobytes(),
+    g = np.frombuffer(p.buffers.primitive.values.storage.to_numpy().tobytes(),
                       dtype=np.float32).reshape(-1, 14)[:m].astype(np.float64)
     child_means = g[:, 0:3]
     child_scales = np.exp(g[:, 3:6])
@@ -488,10 +488,10 @@ def test_scoring_kernel_flags_large_gaussian(gpu_device) -> None:
         # The split gate ANDs in is_grad_high; inject an above-threshold avg
         # grad so the test isolates the eta/frequency behaviour.
         N = p.max_splats
-        p.buffers.densification.visibility_count.copy_from_numpy(np.ones(N, dtype=np.uint32))
+        p.buffers.densification.visibility_count.storage.copy_from_numpy(np.ones(N, dtype=np.uint32))
         fmt = fixed_point_format(p.slang_session)
         mag = np.full(N, int(1.0 * fmt.scale), dtype=fmt.dtype)
-        p.buffers.densification.grad_mean_2d_mag.copy_from_numpy(mag)
+        p.buffers.densification.grad_mean_2d_mag.storage.copy_from_numpy(mag)
 
     # Large gaussian -> big projected extent -> eta > 1 -> should split.
     p_big = _setup(gpu_device)
@@ -518,7 +518,7 @@ def test_scoring_kernel_flags_large_gaussian(gpu_device) -> None:
 def _read_gaussians(p: TestPipeline, n: int) -> np.ndarray:
     """Read back the first n gaussians as an (n, 14) float array (mean[0:3],
     log_scale[3:6], rot_quat[6:10], opacity[10], sh0[11:14])."""
-    g = np.frombuffer(p.buffers.primitive.values.to_numpy().tobytes(),
+    g = np.frombuffer(p.buffers.primitive.values.storage.to_numpy().tobytes(),
                       dtype=np.float32).reshape(-1, 14)
     return g[:n]
 
@@ -526,7 +526,7 @@ def _read_gaussians(p: TestPipeline, n: int) -> np.ndarray:
 def _read_eta(p: TestPipeline, n: int) -> dict[str, np.ndarray]:
     """Read back the first n slots of every eta accumulator."""
     def r(buf):
-        return np.frombuffer(buf.to_numpy().tobytes(), dtype=np.uint32)[:n]
+        return np.frombuffer(buf.storage.to_numpy().tobytes(), dtype=np.uint32)[:n]
     return {
         "n_total": r(p.buffers.eta.n_total),
         "n_high":  r(p.buffers.eta.components["n_high"]),
@@ -576,7 +576,7 @@ def test_eta_carried_through_filler_densify(gpu_device) -> None:
         opacities=opac,
         color_logits=np.zeros((4, 3), dtype=np.float32),
     )
-    p.buffers.primitive.active_count.copy_from_numpy(np.array([4], dtype=np.uint32))
+    p.buffers.primitive.active_count.storage.copy_from_numpy(np.array([4], dtype=np.uint32))
 
     # Unique eta signature per parent so we can identify who landed where.
     # (values are arbitrary but distinct; max_* stored as fixed-point uint.)
@@ -584,7 +584,7 @@ def test_eta_carried_through_filler_densify(gpu_device) -> None:
     def wbuf(buf, vals, dtype=np.uint32):
         a = np.zeros(N, dtype=dtype)
         a[:4] = vals
-        buf.copy_from_numpy(a)
+        buf.storage.copy_from_numpy(a)
     wbuf(p.buffers.eta.n_total, [11, 22, 33, 44])
     wbuf(p.buffers.eta.components["n_high"], [1, 2, 3, 4])
     wbuf(p.buffers.eta.components["n_low"], [5, 6, 7, 8])
@@ -597,12 +597,12 @@ def test_eta_carried_through_filler_densify(gpu_device) -> None:
     # 64*64*3 = ~2.46. Give idx 1,2 avg_grad = 5.0 (>> floor) and idx 0 zero
     # grad (-> KEEP). vis=1 for all live slots.
     vis = np.zeros(N, dtype=np.uint32); vis[:4] = 1
-    p.buffers.densification.visibility_count.copy_from_numpy(vis)
+    p.buffers.densification.visibility_count.storage.copy_from_numpy(vis)
     fmt = fixed_point_format(p.slang_session)
     mag = np.zeros(N, dtype=fmt.dtype)
     mag[1] = mag[2] = int(5.0 * fmt.scale)   # avg_grad = 5.0 >> ~2.46 floor
     mag[0] = mag[3] = 0                     # KEEP / (PRUNE decided by opacity)
-    p.buffers.densification.grad_mean_2d_mag.copy_from_numpy(mag)
+    p.buffers.densification.grad_mean_2d_mag.storage.copy_from_numpy(mag)
 
     cfg = DensifyConfig(t_opacity=0.005, t_big_scale=1e9)
     # scale_thresh between the small (0.01) and large (0.30) scales so idx 2
@@ -685,15 +685,15 @@ def test_eta_carried_through_morton_sort(gpu_device) -> None:
         opacities=np.full(k, 0.9, dtype=np.float32),
         color_logits=np.zeros((k, 3), dtype=np.float32),
     )
-    p.buffers.primitive.active_count.copy_from_numpy(np.array([k], dtype=np.uint32))
+    p.buffers.primitive.active_count.storage.copy_from_numpy(np.array([k], dtype=np.uint32))
 
     # eta signature = round(10 * (x + 1)) so it's uniquely tied to position.
     N = p.max_splats
     sig = np.zeros(N, dtype=np.uint32)
     sig[:k] = (10 * (xs + 1)).astype(np.uint32)   # [50,40,30,20,10]
-    p.buffers.eta.n_total.copy_from_numpy(sig)
+    p.buffers.eta.n_total.storage.copy_from_numpy(sig)
     for key in ("n_high", "n_low", "max_x", "max_y", "max_z"):
-        p.buffers.eta.components[key].copy_from_numpy(sig)
+        p.buffers.eta.components[key].storage.copy_from_numpy(sig)
 
     p.morton.reorder(np.array([-1, -1, -1], np.float32),
                   np.array([5, 5, 5], np.float32), carry_eta=True)
@@ -743,14 +743,14 @@ def test_eta_max_scale_is_independent_of_int32_fixed_point(gpu_device) -> None:
         device=p.device, dtype="int", shape=(p.max_splats,),
         usage=spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access,
     )
-    zeros_i32.copy_from_numpy(np.zeros(p.max_splats, dtype=np.int32))
+    zeros_i32.storage.copy_from_numpy(np.zeros(p.max_splats, dtype=np.int32))
     grad_i32 = spy.Tensor.empty(
         device=p.device, dtype="int", shape=(p.max_splats,),
         usage=spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access,
     )
     g_arr = np.zeros(p.max_splats, dtype=np.int32)
     g_arr[0] = int(1.0 * 4096.0)
-    grad_i32.copy_from_numpy(g_arr)
+    grad_i32.storage.copy_from_numpy(g_arr)
 
     b = p.buffers
     p.structure_densifier.clear_scores()
@@ -792,7 +792,7 @@ def test_eta_max_scale_is_independent_of_int32_fixed_point(gpu_device) -> None:
         min_blend_weight=0.0, max_splats=p.max_splats,
     )
     p.runtime.wait_for_idle()
-    assert int(b.densification.actions.to_numpy().view(np.uint32)[0]) == 1
-    factors = tuple(int(getattr(b.structure, f"split_factor_{ax}").to_numpy().view(np.uint32)[0])
+    assert int(b.densification.actions.storage.to_numpy().view(np.uint32)[0]) == 1
+    factors = tuple(int(getattr(b.structure, f"split_factor_{ax}").storage.to_numpy().view(np.uint32)[0])
                     for ax in ("x", "y", "z"))
     assert factors == (2, 2, 1)

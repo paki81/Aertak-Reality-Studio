@@ -93,26 +93,26 @@ def test_forward_checkpoints_reconstruct(gpu_device) -> None:
     num_tiles_x = (W + TILE_WIDTH - 1) // TILE_WIDTH
     num_tiles_y = (H + TILE_HEIGHT - 1) // TILE_HEIGHT
 
-    tile_start = np.frombuffer(b.raster.tile_start.to_numpy().tobytes(), dtype=np.uint32)
-    tile_end = np.frombuffer(b.raster.tile_end.to_numpy().tobytes(), dtype=np.uint32)
-    bucket_offsets = np.frombuffer(b.raster.bucket_offsets.to_numpy().tobytes(), dtype=np.uint32)
-    sorted_ids = np.frombuffer(b.sort.values.to_numpy().tobytes(), dtype=np.uint32)
+    tile_start = np.frombuffer(b.raster.tile_start.storage.to_numpy().tobytes(), dtype=np.uint32)
+    tile_end = np.frombuffer(b.raster.tile_end.storage.to_numpy().tobytes(), dtype=np.uint32)
+    bucket_offsets = np.frombuffer(b.raster.bucket_offsets.storage.to_numpy().tobytes(), dtype=np.uint32)
+    sorted_ids = np.frombuffer(b.sort.values.storage.to_numpy().tobytes(), dtype=np.uint32)
     # sorted result may be in A or B ping-pong; use the stashed sorted buffer.
-    sorted_ids = np.frombuffer(pipeline.rasterizer.sorted_values.to_numpy().tobytes(), dtype=np.uint32)
+    sorted_ids = np.frombuffer(pipeline.rasterizer.sorted_values.storage.to_numpy().tobytes(), dtype=np.uint32)
 
-    proj = b.raster.projected_2d.to_numpy()
+    proj = b.raster.projected_2d.storage.to_numpy()
     proj_f = np.frombuffer(proj.tobytes(), dtype=np.float32)
     # Projected2DGaussian layout: mean(2) cov2d(3) depth(1) ... read defensively
     # by re-deriving stride from buffer size.
     stride = proj_f.size // pipeline.max_splats
     proj_f = proj_f.reshape(pipeline.max_splats, stride)
 
-    gauss = b.primitive.values.to_numpy()
+    gauss = b.primitive.values.storage.to_numpy()
     gf = np.frombuffer(gauss.tobytes(), dtype=np.float32)
     gstride = gf.size // pipeline.max_splats
     gf = gf.reshape(pipeline.max_splats, gstride)
 
-    ckpt = b.raster.raster_checkpoints.to_numpy()
+    ckpt = b.raster.raster_checkpoints.storage.to_numpy().view(np.uint32)
     ckpt_u = np.frombuffer(ckpt.tobytes(), dtype=np.uint32).reshape(-1, 2)
 
     # Final transmittance is no longer stored in a dedicated texture; the

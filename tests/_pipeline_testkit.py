@@ -89,7 +89,7 @@ class TestPipeline(TrainingPipeline):
         fmt = fixed_point_format(self.slang_session)
         out: dict[str, np.ndarray] = {}
         for name in GRAD_SCALAR_COMPONENTS:
-            raw = self.buffers.gradients.params[name].to_numpy()
+            raw = self.buffers.gradients.params[name].storage.to_numpy()
             ints = np.frombuffer(raw.tobytes(), dtype=fmt.dtype)[:n]
             out[name] = ints.astype(np.float64) / fmt.scale
         return out

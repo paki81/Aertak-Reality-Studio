@@ -102,7 +102,7 @@ def test_adam_step_matches_reference(gpu_device) -> None:
         vals = (0.5 + 0.13 * ci) + 0.37 * np.arange(N) + rng.uniform(-0.1, 0.1, N)
         fixed = np.zeros(max_splats, dtype=fmt.dtype)
         fixed[:N] = np.round(vals * fmt.scale).astype(fmt.dtype)
-        p.buffers.gradients.params[name].copy_from_numpy(fixed)
+        p.buffers.gradients.params[name].storage.copy_from_numpy(fixed)
         grad_raw[name] = fixed[:N].astype(np.float64) / fmt.scale
 
     lr = dict(mean=1e-3, scale=5e-3, rot=2e-3, opacity=5e-2, color=2.5e-3)
@@ -125,11 +125,11 @@ def test_adam_step_matches_reference(gpu_device) -> None:
     )
     device.wait_for_idle()
 
-    g_out = np.frombuffer(p.buffers.primitive.values.to_numpy().tobytes(),
+    g_out = np.frombuffer(p.buffers.primitive.values.storage.to_numpy().tobytes(),
                           dtype=np.float32).reshape(-1, 14)[:N].astype(np.float64)
     # AoS AdamState: 28 floats/gaussian. Pull each channel's m/v moment in
     # GRAD_SCALAR_COMPONENTS order via the offset tables above.
-    adam = np.frombuffer(p.buffers.adam.state.to_numpy().tobytes(),
+    adam = np.frombuffer(p.buffers.adam.state.storage.to_numpy().tobytes(),
                          dtype=np.float32).reshape(-1, 28)[:N].astype(np.float64)
     m1_out = adam[:, _ADAM_M_IDX]
     m2_out = adam[:, _ADAM_V_IDX]
@@ -156,6 +156,6 @@ def test_adam_step_matches_reference(gpu_device) -> None:
 
     # Adam must zero the grad accumulators for the next iteration.
     for name in GRAD_SCALAR_COMPONENTS:
-        raw = np.frombuffer(p.buffers.gradients.params[name].to_numpy().tobytes(),
+        raw = np.frombuffer(p.buffers.gradients.params[name].storage.to_numpy().tobytes(),
                             dtype=fmt.dtype)
         assert np.all(raw[:N] == 0), f"grad buffer {name} not zeroed after Adam"

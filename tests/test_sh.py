@@ -23,14 +23,14 @@ from engine.common.sh import pack_features_rest, unpack_features_rest
 def _read_features_rest(p: TestPipeline, n: int) -> np.ndarray:
     """Read + unpack the fp16-packed features_rest for the first n gaussians."""
     sh = p.buffers.sh
-    packed = np.frombuffer(p.buffers.sh.features_rest.to_numpy().tobytes(),
+    packed = np.frombuffer(p.buffers.sh.features_rest.storage.to_numpy().tobytes(),
                            dtype=np.uint32)[: n * sh.feat_uints]
     return unpack_features_rest(packed, n, sh.rest_floats)
 
 
 def _read_features_grad(p: TestPipeline, n: int) -> np.ndarray:
     sh = p.buffers.sh
-    packed = np.frombuffer(p.buffers.sh.features_rest_grad.to_numpy().tobytes(),
+    packed = np.frombuffer(p.buffers.sh.features_rest_grad.storage.to_numpy().tobytes(),
                            dtype=np.uint32)[: n * sh.feat_uints]
     return unpack_features_rest(packed, n, sh.rest_floats)
 
@@ -53,7 +53,7 @@ def _pack_adam_mv(m: np.ndarray, v: np.ndarray, max_splats: int) -> np.ndarray:
 def _read_adam_m(p: TestPipeline, n: int) -> np.ndarray:
     rf = p.buffers.sh.rest_floats
     ms = p.max_splats
-    raw = np.frombuffer(p.buffers.sh.adam_rest.to_numpy().tobytes(), dtype=np.float32)
+    raw = np.frombuffer(p.buffers.sh.adam_rest.storage.to_numpy().tobytes(), dtype=np.float32)
     out = np.empty((n, rf), dtype=np.float32)
     idx = np.arange(n)
     for s in range(rf):
@@ -366,10 +366,10 @@ def test_sh_features_rest_survives_morton_sort(gpu_device) -> None:
     rest_floats = p.buffers.sh.rest_floats
     rest = np.zeros((max_splats, rest_floats), np.float32)
     rest[:n, 0] = np.arange(n)
-    p.buffers.sh.features_rest.copy_from_numpy(pack_features_rest(rest))
+    p.buffers.sh.features_rest.storage.copy_from_numpy(pack_features_rest(rest))
     m = np.zeros((max_splats, rest_floats), np.float32)
     m[:n, 0] = np.arange(n)
-    p.buffers.sh.adam_rest.copy_from_numpy(
+    p.buffers.sh.adam_rest.storage.copy_from_numpy(
         _pack_adam_mv(m, np.zeros_like(m), p.max_splats))
 
     world_min = means.min(axis=0) - 1.0
@@ -377,7 +377,7 @@ def test_sh_features_rest_survives_morton_sort(gpu_device) -> None:
     p.morton.reorder(world_min, world_max)
     p.device.wait_for_idle()
 
-    floats = np.frombuffer(p.buffers.primitive.values.to_numpy().tobytes(),
+    floats = np.frombuffer(p.buffers.primitive.values.storage.to_numpy().tobytes(),
                            dtype=np.float32).reshape(-1, 14)
     sorted_sh0_r = floats[:n, 11]   # original slot index carried in sh0.r
 
@@ -399,7 +399,7 @@ def _force_clone_eta(p: TestPipeline, idx: int = 0) -> None:
     def w(buf, val, dtype=np.uint32):
         a = np.zeros(N, dtype=dtype)
         a[idx] = val
-        buf.copy_from_numpy(a)
+        buf.storage.copy_from_numpy(a)
 
     w(b.eta.n_total, 10)
     w(b.eta.components["n_high"], 10)
@@ -410,7 +410,7 @@ def _force_clone_eta(p: TestPipeline, idx: int = 0) -> None:
     fmt = fixed_point_format(p.slang_session)
     a = np.zeros(N, dtype=fmt.dtype)
     a[idx] = int(1.0 * fmt.scale)
-    b.densification.grad_mean_2d_mag.copy_from_numpy(a)
+    b.densification.grad_mean_2d_mag.storage.copy_from_numpy(a)
 
 
 def test_sh_densify_clone_inherits_rest(gpu_device) -> None:
@@ -433,11 +433,11 @@ def test_sh_densify_clone_inherits_rest(gpu_device) -> None:
     rest = np.zeros((64, rest_floats), np.float32)
     parent_rest = (np.arange(rest_floats, dtype=np.float32) + 1.0) * 0.01
     rest[0] = parent_rest
-    p.buffers.sh.features_rest.copy_from_numpy(pack_features_rest(rest))
+    p.buffers.sh.features_rest.storage.copy_from_numpy(pack_features_rest(rest))
     # Stamp the parent's rest-Adam non-zero so we can prove the child gets fresh.
     m = np.zeros((64, rest_floats), np.float32)
     m[0] = 7.0
-    p.buffers.sh.adam_rest.copy_from_numpy(_pack_adam_mv(m, m, p.max_splats))
+    p.buffers.sh.adam_rest.storage.copy_from_numpy(_pack_adam_mv(m, m, p.max_splats))
 
     _force_clone_eta(p, 0)
     cfg = StructureConfig(tau_split=0.8, tau_prune=0.8, split_power=0.5,
@@ -445,7 +445,7 @@ def test_sh_densify_clone_inherits_rest(gpu_device) -> None:
     p.structure_densifier.densify(cfg)
     p.device.wait_for_idle()
 
-    count = int(p.buffers.primitive.active_count.to_numpy().view(np.uint32)[0])
+    count = int(p.buffers.primitive.active_count.storage.to_numpy().view(np.uint32)[0])
     assert count == 2, f"expected 1 clone (count 2), got {count}"
 
     rest_out = _read_features_rest(p, 2)

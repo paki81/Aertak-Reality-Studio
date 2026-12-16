@@ -47,7 +47,7 @@ def _alpha(pipeline: TestPipeline, camera, splats: dict) -> np.ndarray:
 
 def _blend_weight(pipeline: TestPipeline, count: int) -> np.ndarray:
     fmt = fixed_point_format(pipeline.slang_session)
-    raw = pipeline.buffers.densification.blend_weight.to_numpy().tobytes()
+    raw = pipeline.buffers.densification.blend_weight.storage.to_numpy().tobytes()
     return np.frombuffer(raw, dtype=fmt.dtype)[:count] / fmt.scale
 
 
@@ -96,8 +96,8 @@ def test_densify_prunes_underweight_splats(gpu_device, structure: bool,
     fmt = fixed_point_format(pipeline.slang_session)
     weight = np.zeros(pipeline.max_splats, fmt.dtype)
     weight[:4] = np.array([2.0, 8.0, 0.0, 100.0]) * fmt.scale
-    pipeline.buffers.densification.visibility_count.copy_from_numpy(views)
-    pipeline.buffers.densification.blend_weight.copy_from_numpy(weight)
+    pipeline.buffers.densification.visibility_count.storage.copy_from_numpy(views)
+    pipeline.buffers.densification.blend_weight.storage.copy_from_numpy(weight)
 
     if structure:
         pipeline.structure_densifier.densify(StructureConfig(opacity_cap=0.0), min_weight)
@@ -106,8 +106,8 @@ def test_densify_prunes_underweight_splats(gpu_device, structure: bool,
                                 min_blend_weight=min_weight)
 
     pipeline.runtime.wait_for_idle()
-    count = int(pipeline.buffers.primitive.active_count.to_numpy().view(np.uint32)[0])
-    means = np.frombuffer(pipeline.buffers.primitive.values.to_numpy().tobytes(),
+    count = int(pipeline.buffers.primitive.active_count.storage.to_numpy().view(np.uint32)[0])
+    means = np.frombuffer(pipeline.buffers.primitive.values.storage.to_numpy().tobytes(),
                           np.float32).reshape(-1, 14)[:count, 0]
     np.testing.assert_allclose(np.sort(means), survivors, atol=1e-6)
 
@@ -132,7 +132,7 @@ def test_removal_cost_matches_rendering_without_each_splat(gpu_device) -> None:
     for phase in range(16):
         pipeline.removal_pruner.record(phase, 1.0)
     fmt = fixed_point_format(pipeline.slang_session)
-    scores = pipeline.buffers.densification.blend_weight.to_numpy().view(fmt.dtype).reshape(-1)[:3]
+    scores = pipeline.buffers.densification.blend_weight.storage.to_numpy().view(fmt.dtype).reshape(-1)[:3]
     # int32 removal costs quantize every per-pixel contribution to 1/16384, so small
     # accumulated energies carry ~0.5% noise there; int64 stays exact at 2^30.
     from engine.backend.compute.fixed_point import FIXED_POINT_INT64
@@ -187,7 +187,7 @@ def test_removal_cost_int32_matches_omission_and_saturates(gpu_device) -> None:
         pipeline.runtime.wait_for_idle()
         return scores_buf.storage.to_numpy().view(np.int32).reshape(-1)[:3]
 
-    scores_buf.copy_from_numpy(np.zeros(pipeline.max_splats, dtype=np.int32))
+    scores_buf.storage.copy_from_numpy(np.zeros(pipeline.max_splats, dtype=np.int32))
     scores = run_all_phases()
     np.testing.assert_allclose(scores / 16384.0, [*expected, 0], atol=2e-2, rtol=5e-3)
 
@@ -195,7 +195,7 @@ def test_removal_cost_int32_matches_omission_and_saturates(gpu_device) -> None:
     int32_max = np.iinfo(np.int32).max
     seed = np.zeros(pipeline.max_splats, dtype=np.int32)
     seed[0] = int32_max - 10
-    scores_buf.copy_from_numpy(seed)
+    scores_buf.storage.copy_from_numpy(seed)
     saturated = run_all_phases()
     assert saturated[0] == int32_max
     assert 0 < saturated[1] < int32_max

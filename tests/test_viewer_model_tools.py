@@ -71,7 +71,7 @@ def test_sort_overflow_grows_the_buffer_and_keeps_the_splats(gpu_device) -> None
         viewer._pipeline.rasterize(cam)
         gpu_device.wait_for_idle()
     assert not viewer._check_sort_overflow()
-    stats = viewer._pipeline.buffers.sort.stats.to_numpy().view(np.uint32)
+    stats = viewer._pipeline.buffers.sort.stats.storage.to_numpy().view(np.uint32)
     assert stats[1] == 0
 
 

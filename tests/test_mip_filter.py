@@ -42,7 +42,7 @@ def test_compute_3d_filter_basic(gpu_device) -> None:
     p.mip_filter.compute()
     p.device.wait_for_idle()
 
-    f = np.frombuffer(p.buffers.primitive.filter_3d.to_numpy().tobytes(), dtype=np.float32)
+    f = np.frombuffer(p.buffers.primitive.filter_3d.storage.to_numpy().tobytes(), dtype=np.float32)
     live = f[:2]
     dead = f[2:]
 
@@ -75,30 +75,30 @@ def test_filter_indirect_live_count_and_dead_tail(gpu_device) -> None:
             spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access
             | spy.BufferUsage.indirect_argument)),
         previous_count=spy.Tensor.empty(device=device, dtype="uint", shape=(2,)))
-    resources.previous_count.copy_from_numpy(np.array([capacity, capacity], np.uint32))
+    resources.previous_count.storage.copy_from_numpy(np.array([capacity, capacity], np.uint32))
     data = np.zeros((capacity, layout.float_count), np.float32)
     data[:live, :3] = np.random.default_rng(42).uniform(-0.5, 0.5, (live, 3))
     data[:live, 2] += 3.0
     primitive.values.storage.copy_from_numpy(data)
-    primitive.active_count.copy_from_numpy(np.array([live], np.uint32))
+    primitive.active_count.storage.copy_from_numpy(np.array([live], np.uint32))
     commands = CommandRecorder(GpuRuntime(device))
     mip_filter = MipFilter(device, commands, KernelLibrary(device), primitive=primitive,
                            resources=resources, capacity=capacity)
 
     mip_filter.set_cameras([simple_camera(width=64, height=64, eye=(0, 0, 0), target=(0, 0, 3))])
-    primitive.filter_3d.copy_from_numpy(np.full(capacity, -123.0, np.float32))
+    primitive.filter_3d.storage.copy_from_numpy(np.full(capacity, -123.0, np.float32))
     mip_filter.compute()
     commands.runtime.wait_for_submit(commands.last_submit_id)
-    f = primitive.filter_3d.to_numpy()
+    f = primitive.filter_3d.storage.to_numpy().view(np.float32)
     assert np.all(f[:live] > 0), "second dispatch row was not computed"
     assert np.all(f[live:] == 0), "dead slots were not cleared"
-    np.testing.assert_array_equal(resources.dispatch_args.to_numpy()[:3],
+    np.testing.assert_array_equal(resources.dispatch_args.storage.to_numpy().view(np.uint32)[:3],
                                   np.array([65535, 2, 1], np.uint32))
 
-    primitive.active_count.copy_from_numpy(np.zeros(1, np.uint32))
+    primitive.active_count.storage.copy_from_numpy(np.zeros(1, np.uint32))
     mip_filter.compute()
     commands.runtime.wait_for_submit(commands.last_submit_id)
-    assert np.all(primitive.filter_3d.to_numpy() == 0), "stale filters survived shrink"
+    assert np.all(primitive.filter_3d.storage.to_numpy().view(np.float32) == 0), "stale filters survived shrink"
 
 
 def test_mip_on_gradients_finite_difference(gpu_device) -> None:
@@ -134,7 +134,7 @@ def test_mip_on_gradients_finite_difference(gpu_device) -> None:
     pipeline.set_primitive_from_numpy(**scene)
     pipeline.mip_filter.set_cameras([camera])
     pipeline.mip_filter.compute()
-    f = np.frombuffer(pipeline.buffers.primitive.filter_3d.to_numpy().tobytes(), dtype=np.float32)[:n]
+    f = np.frombuffer(pipeline.buffers.primitive.filter_3d.storage.to_numpy().tobytes(), dtype=np.float32)[:n]
     assert np.any(f > 0.0), f"mip filter should be non-zero for the test gaussians: {f}"
 
     # Analytic gradients (mip on, fixed filter, default per-splat backward).

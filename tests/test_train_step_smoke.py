@@ -40,7 +40,7 @@ def test_train_step_records_one_batch_and_updates(gpu_device) -> None:
     p.optimizer.zero_grad()
     p.device.wait_for_idle()
 
-    before = p.buffers.primitive.values.to_numpy().copy()
+    before = p.buffers.primitive.values.storage.to_numpy().copy()
     prev_submit = p.last_submit_id
 
     p.train_step(cam, lrs=AdamLRs(mean=1e-2, scale=1e-2, rot=1e-3,
@@ -51,7 +51,7 @@ def test_train_step_records_one_batch_and_updates(gpu_device) -> None:
     assert p.last_submit_id != prev_submit
     assert p.commands.batch is None
     # Adam moved parameters (non-matching target => non-zero grads => update).
-    after = p.buffers.primitive.values.to_numpy()
+    after = p.buffers.primitive.values.storage.to_numpy()
     assert not np.array_equal(before, after)
 
 
@@ -93,11 +93,11 @@ def test_construction_with_initial_state_primes_pipeline(gpu_device) -> None:
     target = np.zeros((16, 16, 3), np.float32)
     target[..., 0] = 0.5
     p.targets.set_image(target)
-    before = p.buffers.primitive.values.to_numpy().copy()
+    before = p.buffers.primitive.values.storage.to_numpy().copy()
     p.train_step(cam, lrs=AdamLRs(mean=1e-2, scale=1e-2, rot=1e-3,
                                   opacity=1e-2, color=1e-2))
     p.device.wait_for_idle()
-    assert not np.array_equal(before, p.buffers.primitive.values.to_numpy())
+    assert not np.array_equal(before, p.buffers.primitive.values.storage.to_numpy())
 
 
 def test_two_train_steps_advance_submit(gpu_device) -> None:

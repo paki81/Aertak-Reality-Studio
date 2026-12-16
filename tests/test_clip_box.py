@@ -53,7 +53,7 @@ def test_gpu_clip_box_hides_splats_outside(gpu_device) -> None:
     def tile_counts():
         pipeline.rasterize(cam)
         pipeline.device.wait_for_idle()
-        return pipeline.buffers.raster.tile_count_per_gaussian.to_numpy().view(np.uint32)[:n]
+        return pipeline.buffers.raster.tile_count_per_gaussian.storage.to_numpy().view(np.uint32)[:n]
 
     assert np.all(tile_counts() > 0)
     box = ClipBox(enabled=True, center=np.array([0.0, 0.0, 5.0]), half=np.array([0.5, 1.0, 1.0]))

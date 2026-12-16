@@ -64,13 +64,13 @@ def _finite_difference(row, pixel, coverage_seed, color_seed, h=1e-3):
 def _buffer(device, dtype, shape, data=None):
     buffer = spy.Tensor.empty(device=device, dtype=dtype, shape=shape)
     if data is not None:
-        buffer.copy_from_numpy(np.ascontiguousarray(data))
+        buffer.storage.copy_from_numpy(np.ascontiguousarray(data))
     return buffer
 
 
 def _primitive_buffer(device, rows):
     buffer = _buffer(device, _disk_dtype(device), (len(rows),))
-    buffer.copy_from_numpy(np.ascontiguousarray(rows.astype(np.float32).reshape(-1)))
+    buffer.storage.copy_from_numpy(np.ascontiguousarray(rows.astype(np.float32).reshape(-1)))
     return buffer
 
 
@@ -114,7 +114,7 @@ def test_disk_uses_shared_forward_blend(gpu_device) -> None:
         extinction_hardness=1.0,
     )
     device.wait_for_idle()
-    got = np.frombuffer(outputs.to_numpy().tobytes(), dtype=np.float32).reshape(-1, 4)[:pixel_count]
+    got = np.frombuffer(outputs.storage.to_numpy().tobytes(), dtype=np.float32).reshape(-1, 4)[:pixel_count]
 
     expected = []
     for pixel in pixels:
@@ -158,7 +158,7 @@ def test_disk_generic_backward_matches_finite_difference(gpu_device) -> None:
         count=len(rows),
     )
     device.wait_for_idle()
-    got = np.frombuffer(gradients.to_numpy().tobytes(), dtype=np.float32).reshape(-1, CHANNELS)[:len(rows)]
+    got = np.frombuffer(gradients.storage.to_numpy().tobytes(), dtype=np.float32).reshape(-1, CHANNELS)[:len(rows)]
     expected = np.stack([
         _finite_difference(rows[i], pixels[i], coverage_seeds[i], color_seeds[i])
         for i in range(len(rows))
@@ -201,7 +201,7 @@ def test_disk_generic_adam_matches_numpy(gpu_device) -> None:
     )
     device.wait_for_idle()
 
-    got = np.frombuffer(primitive_buffer.to_numpy().tobytes(), dtype=np.float32).reshape(-1, CHANNELS)[:count]
+    got = np.frombuffer(primitive_buffer.storage.to_numpy().tobytes(), dtype=np.float32).reshape(-1, CHANNELS)[:count]
     gradients = raw_gradients[:, :count].T.astype(np.float64) / fmt.scale
     expected = rows.astype(np.float64).copy()
     m = 0.1 * gradients
@@ -209,5 +209,5 @@ def test_disk_generic_adam_matches_numpy(gpu_device) -> None:
     expected -= rates * (m / 0.1) / (np.sqrt(v / 0.001) + 1e-8)
     np.testing.assert_allclose(got, expected, atol=2e-5, rtol=2e-5)
 
-    cleared = np.frombuffer(gradient_buffer.to_numpy().tobytes(), dtype=fmt.dtype).reshape(CHANNELS, stride)
+    cleared = np.frombuffer(gradient_buffer.storage.to_numpy().tobytes(), dtype=fmt.dtype).reshape(CHANNELS, stride)
     assert np.all(cleared[:, :count] == 0)

@@ -65,10 +65,10 @@ def test_large_live_bucket_dispatch(gpu_device) -> None:
     total = spy.Tensor.empty(device=device, dtype="uint", shape=(1,))
     args = spy.Tensor.empty(device=device, dtype="uint", shape=(3,))
     for count, expected in ((0, [1, 1, 1]), (131070, [65535, 1, 1]), (131071, [65535, 2, 1])):
-        total.copy_from_numpy(np.array([count], dtype=np.uint32))
+        total.storage.copy_from_numpy(np.array([count], dtype=np.uint32))
         kernel.dispatch(thread_count=[1, 1, 1], live_bucket_total=total.storage,
                         dispatch_args=args.storage, max_buckets=count)
-        np.testing.assert_array_equal(args.to_numpy(), expected)
+        np.testing.assert_array_equal(args.storage.to_numpy().view(np.uint32), expected)
 
 
 def _grads_with(pipeline: TestPipeline, scene, camera):
@@ -125,7 +125,7 @@ def test_projection_backward_resets_the_seeds(gpu_device) -> None:
 
     first = _grads_with(pipeline, _deep_scene(100, seed=3), camera)
     for name, buffer in pipeline.buffers.gradients.seeds.items():
-        seeds = np.frombuffer(buffer.to_numpy().tobytes(), dtype=np.int64)
+        seeds = np.frombuffer(buffer.storage.to_numpy().tobytes(), dtype=np.int64)
         assert not seeds.any(), f"seed {name} not reset by projection_backward"
 
     pipeline.forward_and_loss(camera)

@@ -97,7 +97,7 @@ def test_synthetic_scene_converges_over_multiple_steps(gpu_device) -> None:
     pipeline.forward_and_loss(camera)
     final_loss = pipeline.read_loss()
 
-    params = pipeline.buffers.primitive.values.to_numpy().view(np.float32)
+    params = pipeline.buffers.primitive.values.storage.to_numpy().view(np.float32)
     assert np.isfinite(params).all(), "optimization produced non-finite Gaussian parameters"
     assert final_loss < initial_loss * 0.35, (
         f"loss did not drop enough: {initial_loss:.3f} -> {final_loss:.3f}"

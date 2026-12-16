@@ -57,7 +57,7 @@ def test_ppisp_backward_matches_finite_differences(gpu_device, force_int32) -> N
 
     def forward(pixels, values):
         output.copy_from_numpy(pixels)
-        r.params.copy_from_numpy(values.ravel())
+        r.params.storage.copy_from_numpy(values.ravel())
         isp.record_forward(output, slot)
         return r.image.to_numpy()
 
@@ -70,8 +70,8 @@ def test_ppisp_backward_matches_finite_differences(gpu_device, force_int32) -> N
     isp.record_backward(output, gradient, slot)
     canonical = gradient.to_numpy()
     fmt = fixed_point_format(session)
-    raw = r.gradients.to_numpy()
-    assert raw.dtype == fmt.dtype
+    raw = r.gradients.storage.to_numpy().view(fmt.dtype)
+    assert raw.size == np.prod(tuple(r.gradients.shape))
     values = raw.view(np.float32) if fmt is FIXED_POINT_INT32 else raw / fmt.scale
     sums = values.reshape(-1, PPISP_PARAMS).sum(axis=0)
     np.testing.assert_array_equal(canonical[..., 3], seed[..., 3])
@@ -168,7 +168,7 @@ def test_ppisp_improves_canonical_heldout_and_exports_standard_ply(gpu_device, t
 
         assert scene.test_indices == [0, 4]
         np.testing.assert_allclose(stops[scene.train_indices].mean(axis=0), 0.0, atol=1e-8)
-        params = pipeline.buffers.ppisp.params.to_numpy().reshape(-1, PPISP_PARAMS)
+        params = pipeline.buffers.ppisp.params.storage.to_numpy().view(np.float32).reshape(-1, PPISP_PARAMS)
         centered = params[:-1] - params[-1]
         np.testing.assert_allclose(centered.mean(axis=0), 0.0, atol=2e-6)
         np.testing.assert_allclose(centered[:, :3], stops[scene.train_indices], atol=0.25)

@@ -133,7 +133,7 @@ def test_streamed_target_matches_resident_texture(gpu_device) -> None:
             packed if streamed else pipeline.targets.upload(packed))
         pipeline.train_step(CAMERA, lrs=lrs)
         device.wait_for_idle()
-        results.append(pipeline.buffers.primitive.values.to_numpy().copy())
+        results.append(pipeline.buffers.primitive.values.storage.to_numpy().copy())
     np.testing.assert_array_equal(results[0], results[1])
 
 
@@ -158,7 +158,7 @@ def test_streamed_structure_fields_match_resident_texture(gpu_device) -> None:
         pipeline.train_step(CAMERA, structure_tensor=structure)
         device.wait_for_idle()
         eta = pipeline.buffers.eta
-        results.append(np.stack([buffer.to_numpy() for buffer in eta.components.values()]))
+        results.append(np.stack([buffer.storage.to_numpy().view(np.uint32) for buffer in eta.components.values()]))
     assert results[0].any()
     np.testing.assert_array_equal(results[0], results[1])
 
@@ -167,11 +167,11 @@ def test_sort_stats_count_demand_and_dropped_pairs(gpu_device) -> None:
     device = gpu_device
     roomy = _three_splats(device, max_sort_pairs=1024)
     roomy.render(CAMERA)
-    peak, dropped = roomy.buffers.sort.stats.to_numpy().view(np.uint32)
+    peak, dropped = roomy.buffers.sort.stats.storage.to_numpy().view(np.uint32)
     assert peak > 2 and dropped == 0
     tight = _three_splats(device, max_sort_pairs=2)
     tight.render(CAMERA)
-    assert list(tight.buffers.sort.stats.to_numpy().view(np.uint32)) == [peak, 1]
+    assert list(tight.buffers.sort.stats.storage.to_numpy().view(np.uint32)) == [peak, 1]
 
 
 def test_viewer_grows_to_the_snapshot(gpu_device) -> None:
@@ -181,7 +181,7 @@ def test_viewer_grows_to_the_snapshot(gpu_device) -> None:
     viewer.update_gaussians(train)
     device.wait_for_idle()
     assert viewer.max_splats == 3
-    shown = viewer._pipeline.buffers.primitive.active_count.to_numpy().view(np.uint32)
+    shown = viewer._pipeline.buffers.primitive.active_count.storage.to_numpy().view(np.uint32)
     assert shown[0] == 3
     viewer._pipeline.render(CAMERA)      # the resized buffers rasterize
     assert viewer._pipeline.read_output_image()[..., 3].max() > 0
@@ -221,7 +221,7 @@ def _train_scene(device, tmp_path, monkeypatch, residency: str) -> np.ndarray:
             assert ram["packed_training_images_bytes"] == 0
             assert cache["training_images_bytes"] >= packed_bytes
             assert cache["structure_fields_bytes"] >= 2 * packed_bytes
-        return app.pipeline.buffers.primitive.values.to_numpy().copy()
+        return app.pipeline.buffers.primitive.values.storage.to_numpy().copy()
     finally:
         app.runtime.artifacts.close_all()
 

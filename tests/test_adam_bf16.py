@@ -103,7 +103,7 @@ def test_stochastic_rounding_keeps_the_second_moment_moving(gpu_device) -> None:
     steps = 300
     for step in range(1, steps + 1):
         for name in GRAD_SCALAR_COMPONENTS:
-            b.gradients.params[name].copy_from_numpy(gradient)
+            b.gradients.params[name].storage.copy_from_numpy(gradient)
         pipeline.commands.dispatch(pipeline.kernels.kernel(*AdamOptimizer.KERNELS["adam"]),
             "adam", thread_count=[16, 1, 1],
             gaussians=b.primitive.values.storage, adam_state=b.adam.state.storage,

@@ -23,7 +23,7 @@ def test_opacity_cap_clamps_only_values_above_cap(gpu_device) -> None:
     cap = 0.05
     pipeline.cap_opacity(cap)
     pipeline.runtime.wait_for_idle()
-    raw = pipeline.buffers.primitive.values.to_numpy()
+    raw = pipeline.buffers.primitive.values.storage.to_numpy()
     gaussians = np.frombuffer(raw.tobytes(), dtype=pipeline.buffers.primitive.layout.dtype)[:3]
 
     def logit(values):

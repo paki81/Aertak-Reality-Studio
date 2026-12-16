@@ -55,15 +55,15 @@ def _radix_sort(device, kernels, keys_lo: np.ndarray, keys_hi: np.ndarray,
         out = np.full(cap, 0xFFFFFFFF, dtype=np.uint32)
         out[:n] = a.astype(np.uint32)
         return out
-    kA_lo.copy_from_numpy(_pad(keys_lo))
-    kA_hi.copy_from_numpy(_pad(keys_hi))
-    vA.copy_from_numpy(_pad(values))
+    kA_lo.storage.copy_from_numpy(_pad(keys_lo))
+    kA_hi.storage.copy_from_numpy(_pad(keys_hi))
+    vA.storage.copy_from_numpy(_pad(values))
 
     pass_hist   = spy.Tensor.empty(device=device, dtype="uint", shape=(RADIX * max_blocks,))
     global_hist = spy.Tensor.empty(device=device, dtype="uint", shape=(GLOBAL_HIST_SIZE,))
 
     n_buf = spy.Tensor.empty(device=device, dtype="uint", shape=(1,))
-    n_buf.copy_from_numpy(np.array([n], dtype=np.uint32))
+    n_buf.storage.copy_from_numpy(np.array([n], dtype=np.uint32))
 
     # Clear global_hist once at the start of the whole sort.
     kernels["initGlobalHist"].dispatch(
@@ -107,9 +107,9 @@ def _radix_sort(device, kernels, keys_lo: np.ndarray, keys_hi: np.ndarray,
         src_v, dst_v = dst_v, src_v
 
     device.wait_for_idle()
-    out_lo = np.frombuffer(src_lo.to_numpy().tobytes(), dtype=np.uint32)[:n]
-    out_hi = np.frombuffer(src_hi.to_numpy().tobytes(), dtype=np.uint32)[:n]
-    out_v  = np.frombuffer(src_v.to_numpy().tobytes(), dtype=np.uint32)[:n]
+    out_lo = np.frombuffer(src_lo.storage.to_numpy().tobytes(), dtype=np.uint32)[:n]
+    out_hi = np.frombuffer(src_hi.storage.to_numpy().tobytes(), dtype=np.uint32)[:n]
+    out_v  = np.frombuffer(src_v.storage.to_numpy().tobytes(), dtype=np.uint32)[:n]
     return out_lo, out_hi, out_v
 
 

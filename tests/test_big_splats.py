@@ -30,7 +30,7 @@ def test_gpu_hides_splats_larger_than_the_limit(gpu_device) -> None:
     def tile_counts():
         pipeline.rasterize(cam)
         pipeline.device.wait_for_idle()
-        return pipeline.buffers.raster.tile_count_per_gaussian.to_numpy().view(np.uint32)[:n]
+        return pipeline.buffers.raster.tile_count_per_gaussian.storage.to_numpy().view(np.uint32)[:n]
 
     median = pipeline.rasterizer.median_log_scale(samples=1024)
     assert math.isclose(median, math.log(0.02), rel_tol=1e-5)
