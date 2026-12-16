@@ -222,6 +222,7 @@ struct df64_3
 {
     df64 x; df64 y; df64 z;
     __init(df64 x_, df64 y_, df64 z_) { x = x_; y = y_; z = z_; }
+    __init(df64_2 xy_, df64 z_) { x = xy_.x; y = xy_.y; z = z_; }
     property df64_2 xy { get { return df64_2(x, y); } }
 };
 struct df64_4
@@ -264,6 +265,13 @@ df64_4 operator/(df64_4 a, df64_4 b) { return df64_4(a.x / b.x, a.y / b.y, a.z /
 df64_4 operator*(df64_4 a, df64 s) { return df64_4(a.x * s, a.y * s, a.z * s, a.w * s); }
 df64_4 operator*(df64 s, df64_4 a) { return df64_4(a.x * s, a.y * s, a.z * s, a.w * s); }
 df64_4 operator/(df64_4 a, df64 s) { return df64_4(a.x / s, a.y / s, a.z / s, a.w / s); }
+
+void operator+=(inout df64_2 a, df64_2 b) { a = a + b; }
+void operator-=(inout df64_2 a, df64_2 b) { a = a - b; }
+void operator+=(inout df64_3 a, df64_3 b) { a = a + b; }
+void operator-=(inout df64_3 a, df64_3 b) { a = a - b; }
+void operator+=(inout df64_4 a, df64_4 b) { a = a + b; }
+void operator-=(inout df64_4 a, df64_4 b) { a = a - b; }
 
 df64 df64_2_dot(df64_2 a, df64_2 b) { return a.x * b.x + a.y * b.y; }
 df64 df64_3_dot(df64_3 a, df64_3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
