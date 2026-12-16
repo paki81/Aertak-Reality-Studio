@@ -18,6 +18,7 @@ import slangpy as spy
 
 from engine.backend.compute.gpu import CommandRecorder
 from engine.backend.compute.device import create_slang_session
+from engine.sfm.precision import real64_defines
 from engine.backend.compute.kernels import KernelLibrary
 from engine.backend.compute.passes import ComputePass
 from engine.sfm.features import Features
@@ -118,7 +119,7 @@ class Matcher:
     def __init__(self, commands: CommandRecorder, kernels: KernelLibrary, options: MatchOptions | None = None):
         self.commands, self.options = commands, options or MatchOptions()
         device = self.device = commands.runtime.device
-        defines = {} if device.has_feature(spy.Feature.double) else {"SFM_NO_DOUBLE": "1"}
+        defines = real64_defines(device)
         library = KernelLibrary(device, create_slang_session(device, defines)) if defines else kernels
         self.k = MatchKernels(commands, library)._k
         key = (device.info.adapter_name, str(device.info.type))

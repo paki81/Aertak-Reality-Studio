@@ -143,8 +143,15 @@ void rotate(inout real a[16], inout real v[16], uint p, uint q)
         return;
     real theta = (a[q * 4 + q] - a[p * 4 + p]) / (2.0 * apq);
     real at = dabs(theta);
-    real t = at > 1.0e30 ? 0.5 / theta
-                            : real(theta < 0.0 ? -1.0 : 1.0) / (at + dsqrt(theta * theta + 1.0));
+    // theta * theta overflows the fp32 limbs from |theta| ~ 1.8e19, so in df64 the guard
+    // must trip far earlier than in fp64 (1e10 squared is 1e20, still inside fp32 range).
+#ifdef SFM_DF64
+#define ROTATE_GUARD 1.0e10
+#else
+#define ROTATE_GUARD 1.0e30
+#endif
+    real t = at > ROTATE_GUARD ? 0.5 / theta
+                               : real(theta < 0.0 ? -1.0 : 1.0) / (at + dsqrt(theta * theta + 1.0));
     real c = invSqrt(t * t + 1.0);
     real s = t * c;
     [ForceUnroll]

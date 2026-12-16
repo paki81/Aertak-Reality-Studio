@@ -14,6 +14,7 @@ import slangpy as spy
 from engine.backend.compute.gpu import CommandRecorder, GpuRuntime
 from engine.backend.compute.kernels import KernelLibrary
 from engine.backend.compute.passes import ComputePass
+from engine.sfm.precision import device_fp64, pack64, unpack64
 from engine.sfm.reference import model_info, skew
 
 PARAM_STRIDE = 12
@@ -47,6 +48,9 @@ class _Buffer:
         """``runtime``: the device's, to read small parts through a staging buffer."""
         self.device, self.dtype, self.runtime = device, dtype, runtime
         self.buffer: spy.Tensor | None = None
+        # "double" data crosses the host boundary as fp64 bits where the device has fp64,
+        # hi/lo float pairs where it does not (SFM_DF64); 8 bytes per element either way.
+        self.emulated64 = dtype == "double" and not device_fp64(device)
 
     def ensure(self, count: int) -> spy.Buffer:
         if self.buffer is None or self.buffer.shape[0] < max(count, 1):
@@ -55,7 +59,7 @@ class _Buffer:
         return self.buffer.storage
 
     def write(self, data: np.ndarray) -> spy.Buffer:
-        data = np.ascontiguousarray(data)
+        data = pack64(data) if self.emulated64 else np.ascontiguousarray(data)
         storage = self.ensure(len(data))
         if len(data):
             storage.copy_from_numpy(data)
@@ -69,7 +73,8 @@ class _Buffer:
         if nbytes == 0:
             return np.zeros(0, numpy_dtype)
         if self.runtime is None or 4 * nbytes >= storage.size:
-            return storage.to_numpy().view(numpy_dtype)[:size].copy()
+            out = storage.to_numpy().view(numpy_dtype)[:size].copy()
+            return unpack64(out) if self.emulated64 and np.dtype(numpy_dtype) == np.float64 else out
         capacity = 1 << (nbytes - 1).bit_length()
         stage = getattr(self, "_stage", None)
         if stage is None or stage.size < capacity:
@@ -77,7 +82,8 @@ class _Buffer:
         batch = self.runtime.command_batch("sfm_read")
         batch.encoder.copy_buffer(stage, 0, storage, 0, nbytes)
         self.runtime.wait_for_submit(self.runtime.submit(batch))
-        return stage.to_numpy().view(np.uint8)[:nbytes].view(numpy_dtype).copy()
+        out = stage.to_numpy().view(np.uint8)[:nbytes].view(numpy_dtype).copy()
+        return unpack64(out) if self.emulated64 and np.dtype(numpy_dtype) == np.float64 else out
 
     @property
     def storage(self) -> spy.Buffer:
