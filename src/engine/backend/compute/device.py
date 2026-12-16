@@ -37,6 +37,9 @@ _BACKEND_MAP: dict[Backend, spy.DeviceType] = {
     "metal": spy.DeviceType.metal,
 }
 
+# "Possible use of uninitialized variable": Slang 2026.12 reports it for arrays filled in an unrolled loop.
+_QUIET_WARNINGS = ["41035"]
+
 
 def _is_apple(adapter) -> bool:
     """Apple GPUs report no PCI vendor id through Metal (0x0), so they are told by name."""
@@ -90,17 +93,10 @@ def _open_device(
     shader_debug_info: bool,
     defines: dict[str, str] | None,
 ) -> spy.Device:
-    if not shader_debug_info and not defines:
-        return spy.create_device(
-            type=_BACKEND_MAP[backend],
-            enable_debug_layers=enable_debug,
-            adapter_luid=pick_adapter(backend),
-            include_paths=[SHADERS_DIR],
-        )
-
-    # spy.create_device() hides compiler_options; replicate its include paths and hot reload.
+    # spy.create_device() hides compiler_options and leaves hot reload on; replicate its include paths.
     compiler_options: dict = {
         "include_paths": [spy.SHADER_PATH, str(SHADERS_DIR)],
+        "disable_warnings": _QUIET_WARNINGS,
     }
     if shader_debug_info:
         compiler_options["debug_info"] = spy.SlangDebugInfoLevel.standard
@@ -160,6 +156,7 @@ def create_slang_session(device: spy.Device, defines: dict[str, str] | None,
         return device.slang_session
     options = {
         "include_paths": own.include_paths,
+        "disable_warnings": own.disable_warnings,
         "debug_info": own.debug_info,
         "defines": merged,
     }

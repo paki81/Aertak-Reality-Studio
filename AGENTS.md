@@ -37,6 +37,7 @@ $env:AERTAK_FEEDBACK_URL = "http://127.0.0.1:9/none"
 | `src/engine/frontend` | training application and 3D viewer |
 | `shaders` | Slang compute shaders |
 | `installer` | Windows installer and pinned packages |
+| `scripts` | `baseline.py` (compare with the [baseline dataset](docs/baseline.md)), website upload |
 | `site` | the website, studio.aertak.com |
 | `docs` | [guide](docs/studio.md), [alignment](docs/alignment.md), [survey mode](docs/survey-plan.md) |
 
@@ -59,6 +60,9 @@ $env:AERTAK_FEEDBACK_URL = "http://127.0.0.1:9/none"
 
 - Run the files nearest to your change while you work, and the full suite before you finish.
 - A bug fix needs a test that fails without it.
+- For changes to alignment, training, shaders or a platform, also run `scripts/baseline.py` on the
+  [baseline dataset](docs/baseline.md) and report its numbers. Ask before downloading it, keep it outside the
+  repository, and never change the reference to get a pass.
 - Compare with `main` before you call a failure old or unrelated.
 - Never skip a test, loosen a tolerance or remove a check just to get a pass.
 - Run one GPU job at a time, and do not stop programs you did not start.

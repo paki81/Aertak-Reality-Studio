@@ -50,6 +50,22 @@ $env:AERTAK_HOME = "$env:TEMP\aertak-test"
 $env:AERTAK_FEEDBACK_URL = "http://127.0.0.1:9/none"
 ```
 
+### Compare with the baseline
+
+If your change touches alignment, training, shaders or a platform, also run the
+[baseline dataset](docs/baseline.md): 88 photos
+([download](https://studio.aertak.com/datasets/charlie-88-v1.zip)) with reference alignments by Metashape and
+Aertak, and reference training scores. It shows whether your computer gives the same result as ours:
+
+```powershell
+.\runtime\python\python.exe scripts\baseline.py align D:\charlie-88-v1\photos D:\out\align --api vulkan
+.\runtime\python\python.exe scripts\baseline.py compare D:\charlie-88-v1\reference\aertak-vulkan D:\out\align
+```
+
+Put what `compare` prints in the pull request.
+
+### Before you send it
+
 No pull request checks run on GitHub yet, so **your own test run is the check**. If you cannot run a
 backend, say which one: we run it before merging.
 

@@ -214,6 +214,7 @@ From a source folder, on the same projects and queue as Studio:
 | [Studio UI guide](https://documentation.studio.aertak.com/ui-guide/) | Desktop and browser controls, panels, menus and settings |
 | [Full guide](https://documentation.studio.aertak.com/studio/) | Projects, presets, the region, command line, web pages, users and API |
 | [Alignment](docs/alignment.md) | How the cameras are found, and how well |
+| [Baseline dataset](docs/baseline.md) | 88 photos with reference results, to check a computer or a change |
 | [Survey mode](docs/survey-plan.md) | The steps from photos to products |
 | [Changelog](CHANGELOG.md) | What changed in each version |
 
