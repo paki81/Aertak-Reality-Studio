@@ -18,8 +18,17 @@ def device_fp64(device: spy.Device) -> bool:
 
 
 def real64_defines(device: spy.Device) -> dict[str, str]:
-    """The shader define selecting the SfM real arithmetic on this device."""
-    return {} if device_fp64(device) else {"SFM_DF64": "1"}
+    """The shader define selecting the SfM real arithmetic on this device.
+
+    fp64 where the device has it; df64 emulation on Metal, which has no fp64 at all.
+    Vulkan/D3D12 cards without fp64 keep the float32 path they have always used: df64
+    there is unproven (the Vulkan backend does not yet honour the precise fp mode the
+    emulation needs), and it must not silently replace a working path."""
+    if device_fp64(device):
+        return {}
+    if device.info.type == spy.DeviceType.metal:
+        return {"SFM_DF64": "1"}
+    return {"SFM_NO_DOUBLE": "1"}
 
 
 def pack64(data: np.ndarray) -> np.ndarray:

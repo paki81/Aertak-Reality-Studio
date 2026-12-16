@@ -90,15 +90,19 @@ def test_df64_ops_match_fp64_reference(gpu_device) -> None:
             f"{name}: df64 error {worst:.3e} not better than fp32 storage {fp32_rel.max():.3e}"
 
 def test_df64_constructors_comparisons_and_conversions(gpu_device) -> None:
-    """The semantics regressions: small whole numbers must construct exactly (or 1/3 turns
-    into a division by a zero high limb), NaN comparisons are false as in fp64, and the
-    truncating int conversions follow double->int toward zero."""
+    """The semantics regressions: small whole numbers must construct exactly at runtime
+    (or 1/3 turns into a division by a zero high limb), NaN comparisons are false as in
+    fp64, and the truncating int conversions follow double->int toward zero. The operands
+    arrive in buffers: compile-time constants would be folded, testing nothing."""
     device = gpu_device
     # One input pair: a NaN (hi NaN, lo 0) for the comparison cases.
     input_arr = np.array([np.nan, 0.0], dtype=np.float32)
+    ints_arr = np.array([1, 3, 2, 7, 6, 1000000, 11, 5], dtype=np.uint32)
     usage = spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access
     inp = device.create_buffer(size=input_arr.nbytes, usage=usage, memory_type=spy.MemoryType.device_local)
     inp.copy_from_numpy(input_arr)
+    ints = device.create_buffer(size=ints_arr.nbytes, usage=usage, memory_type=spy.MemoryType.device_local)
+    ints.copy_from_numpy(ints_arr)
     out = device.create_buffer(size=32 * 4, usage=usage, memory_type=spy.MemoryType.device_local)
     device.wait_for_idle()
 
@@ -109,7 +113,7 @@ def test_df64_constructors_comparisons_and_conversions(gpu_device) -> None:
     }))
     program = session.load_program(str(SHADER), ["df64_validate_semantics"])
     kernel = device.create_compute_kernel(program)
-    kernel.dispatch(thread_count=[1, 1, 1], input=inp, output=out)
+    kernel.dispatch(thread_count=[1, 1, 1], input=inp, ints=ints, output=out)
     device.wait_for_idle()
 
     raw = out.to_numpy().view(np.float32)
