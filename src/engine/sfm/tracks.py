@@ -19,7 +19,10 @@ import slangpy as spy
 from engine.backend.compute.algorithms import PrefixScan
 from engine.backend.compute.execution import SCAN_BLOCK_SIZE
 from engine.backend.memory.buffers import ScanResources
+from engine.backend.compute.device import create_slang_session
+from engine.backend.compute.kernels import KernelLibrary
 from engine.backend.compute.passes import ComputePass
+from engine.sfm.precision import real64_defines, scalar64
 from engine.sfm.reference import bogus_cameras
 from engine.sfm.state import PARAM_STRIDE, SceneState, _Buffer
 
@@ -62,7 +65,12 @@ class Tracks:
         self.state = state
         self.device = state.device
         self.commands = state.commands
-        self.k = TrackKernels(state.commands, state.kernels_library)._k
+        # tracks.slang does its real arithmetic in fp64 where the device has it, in df64
+        # emulation otherwise; the emulated path needs its own compile session.
+        defines = real64_defines(state.device)
+        library = state.kernels_library if not defines else KernelLibrary(
+            state.device, create_slang_session(state.device, defines))
+        self.k = TrackKernels(state.commands, library)._k
         self.scanner = None
         self.max_angle_error = max_angle_error
         self.min_triangulation_angle = min_triangulation_angle
@@ -256,7 +264,7 @@ class Tracks:
                                        set_ptr=ptr, members=members, poses=self.b["poses64"].storage,
                                        rays=self.b["rays"].storage, kp_image=self.b["kp_image"].storage,
                                        set_point=point, set_success=success, inlier=inlier, local_inlier=local,
-                                       max_sq=max_sq, cos2_min=cos2, seed=self.seed, stream=self.stream,
+                                       max_sq=scalar64(self.device, max_sq), cos2_min=scalar64(self.device, cos2), seed=self.seed, stream=self.stream,
                                        groups_x=gx, num_sets=num_sets)
                 self._scan(num_sets, "set_success", "set_rank", TOTAL_A)
                 self._run(self.k.addPoints, num_sets, set_ptr=ptr, members=members, inlier=inlier,
@@ -316,7 +324,7 @@ class Tracks:
                           winner=winner, counters=self.counters, count=K, **graph)
                 self._run(self.k.waveContinue, K, poses=self.b["poses64"], rays=self.b["rays"],
                           ray_valid=self.b["ray_valid"], xyz=self.b["xyz"], winner=winner, point_of=self.point_of,
-                          set_size=size, set_flag=flag, counters=self.counters, max_sq=max_sq, count=K, **graph)
+                          set_size=size, set_flag=flag, counters=self.counters, max_sq=scalar64(self.device, max_sq), count=K, **graph)
                 self._scan(K, "set_size", "member_offset", TOTAL_A)
                 self._scan(K, "set_flag", "set_rank_k", TOTAL_B)
                 self._run(self.k.waveFill, K, point_of=self.point_of, set_size=size,
@@ -360,7 +368,7 @@ class Tracks:
                 for p in range(3):
                     self._run(self.k.retriangulateWave, M, matches=self.b["matches"], point_of=self.point_of,
                               xyz=self.b["xyz"], pending=pending, state=state, owner=owner, best=best,
-                              max_sq=RE_MAX_ANGLE_ERROR ** 2, phase=p, count=M, **views)
+                              max_sq=scalar64(self.device, RE_MAX_ANGLE_ERROR ** 2), phase=p, count=M, **views)
                 self._run(self.k.retriangulateResolve, M, matches=self.b["matches"], state=state, owner=owner,
                           best=best, point_of=self.point_of, pending=pending, win=win, counters=self.counters, count=M)
                 self._scan(M, "match_win", "match_rank", TOTAL_B)
@@ -390,7 +398,7 @@ class Tracks:
                 for p in range(3):
                     self._run(self.k.completeOffer, K, frontier=frontier, kp_xy=self.b["kp_xy"],
                               point_of=self.point_of, xyz=self.b["xyz"], best=best,
-                              max_sq=self.max_reprojection_error ** 2, phase=p, count=K,
+                              max_sq=scalar64(self.device, self.max_reprojection_error ** 2), phase=p, count=K,
                               **self._graph(), **self._cameras())
                 self._run(self.k.completeAssign, K, best=best, point_of=self.point_of, frontier=frontier,
                           counters=self.counters, count=K)
@@ -441,7 +449,7 @@ class Tracks:
                           corr_target=self.b["corr_target"], point_of=self.point_of, point_ptr=ptr,
                           observed=observed, length=length, kp_image=self.b["kp_image"], kp_xy=self.b["kp_xy"],
                           xyz=self.b["xyz"], accepted=accepted, first=first, counters=self.counters,
-                          max_sq=self.max_reprojection_error ** 2, capacity=capacity, count=K, **self._cameras())
+                          max_sq=scalar64(self.device, self.max_reprojection_error ** 2), capacity=capacity, count=K, **self._cameras())
                 self._run(self.k.mergeFirst, capacity, accepted=accepted, first=first, counters=self.counters,
                           capacity=capacity)
                 self._run(self.k.mergeChoose, capacity, accepted=accepted, first=first, partner=partner,
@@ -471,7 +479,7 @@ class Tracks:
         self._fill(num_bad, 0, n)
         self._run(self.k.markBad, K, point_of=self.point_of, kp_image=self.b["kp_image"], kp_xy=self.b["kp_xy"],
                   xyz=self.b["xyz"], bad=self._scratch("bad", "uint", K), length=length, num_bad=num_bad,
-                  counters=self.counters, max_sq=max_sq, mode=mode, count=K, **self._cameras())
+                  counters=self.counters, max_sq=scalar64(self.device, max_sq), mode=mode, count=K, **self._cameras())
         self._run(self.k.killPoints, n, length=length, num_bad=num_bad, alive=self.b["alive"],
                   counters=self.counters, mode=0 if mode == 0 else 1, count=n)
         self._run(self.k.removeObservations, K, alive=self.b["alive"], bad=self._scratch("bad", "uint", K),
@@ -491,7 +499,7 @@ class Tracks:
             _, ptr, observed = self._point_lists(n)
             self._run(self.k.angleKill, n, point_ptr=ptr, observed=observed, kp_image=self.b["kp_image"],
                       poses=self.b["poses64"], xyz=self.b["xyz"], alive=self.b["alive"], counters=self.counters,
-                      cos2_min=math.cos(min_angle) ** 2, count=n)
+                      cos2_min=scalar64(self.device, math.cos(min_angle) ** 2), count=n)
             self._run(self.k.removeObservations, K, alive=self.b["alive"], bad=self._scratch("bad", "uint", K),
                       point_of=self.point_of, counters=self.counters, use_bad=0, count_bad=0, count=K)
         return int(self._read_counters()[CHANGED])

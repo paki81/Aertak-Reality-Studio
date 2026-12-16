@@ -18,21 +18,73 @@ static const uint GROUP = 128;
 
 static const float DENSE_SCALE = 1099511627776.0;
 
-#ifdef SFM_NO_DOUBLE
+#include "common/df64.slang"
+
+#if defined(SFM_DF64)
+// fp64 emulation (fp32 pairs, same 8-byte layout) where the device has no fp64 at all.
+typealias real = df64;
+typealias real2 = df64_2;
+typealias real3 = df64_3;
+typealias real3x3 = df64_mat3;
+#elif defined(SFM_NO_DOUBLE)
 typealias real = float;
 typealias real3 = float3;
 typealias real3x3 = float3x3;
+typealias real2 = vector<real, 2>;
 #else
 typealias real = double;
 typealias real3 = double3;
 typealias real3x3 = double3x3;
-#endif
 typealias real2 = vector<real, 2>;
+#endif
 
 // Products written out: DXIL has no double dot.
 real rdot(real3 a, real3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 real rdot(real2 a, real2 b) { return a.x * b.x + a.y * b.y; }
+
+#if defined(SFM_DF64)
+// The matrices are all symmetric (V, its inverse, the Schur blocks), so rows and columns
+// interchange freely; the wrappers hide the layout difference from the native types.
+real3x3 rmat3(real m00, real m01, real m02, real m10, real m11, real m12, real m20, real m21, real m22)
+{
+    return df64_mat3_make(m00, m01, m02, m10, m11, m12, m20, m21, m22);
+}
+real rmat_at(real3x3 m, uint i, uint j) { return df64_mat3_at(m, i, j); }
+void rmat_add(inout real3x3 m, uint i, uint j, real v) { df64_mat3_set(m, i, j, df64_mat3_at(m, i, j) + v); }
+real3x3 rmat_div(real3x3 m, real s) { return df64_mat3_div(m, s); }
+real3 rmul(real3x3 m, real3 v) { return df64_mat3_mul(m, v); }
+#else
+real3x3 rmat3(real m00, real m01, real m02, real m10, real m11, real m12, real m20, real m21, real m22)
+{
+    return real3x3(m00, m01, m02, m10, m11, m12, m20, m21, m22);
+}
+real rmat_at(real3x3 m, uint i, uint j) { return m[j][i]; }  // m[j] is column j; matrices are symmetric
+void rmat_add(inout real3x3 m, uint i, uint j, real v) { m[j][i] += v; }
+real3x3 rmat_div(real3x3 m, real s) { return m / s; }
 real3 rmul(real3x3 m, real3 v) { return real3(rdot(m[0], v), rdot(m[1], v), rdot(m[2], v)); }
+#endif
+
+#if defined(SFM_DF64)
+real2 rsplat2(float v) { real r = real(v); return real2(r, r); }
+real3 rsplat3(float v) { real r = real(v); return real3(r, r, r); }
+#else
+real2 rsplat2(float v) { return real2(v); }
+real3 rsplat3(float v) { return real3(v); }
+#endif
+
+#if defined(SFM_DF64)
+int64_t rtoi64(real x) { return df64_to_int64(x); }
+real rfromi64(int64_t v) { return df64_from_int64(v); }
+#else
+int64_t rtoi64(real x) { return int64_t(x); }
+real rfromi64(int64_t v) { return real(v); }
+#endif
+
+// min/max/abs/clamp through the comparison operators, valid in every real mode.
+real rmin(real a, real b) { return a < b ? a : b; }
+real rmax(real a, real b) { return a > b ? a : b; }
+real rabs(real a) { return a < real(0.0) ? -a : a; }
+real rclamp(real x, real lo, real hi) { return rmin(rmax(x, lo), hi); }
 
 struct Columns
 {
@@ -125,7 +177,7 @@ void pointBlocks(
     uint p = tid.x;
     if (p >= count) return;
     real a[6] = { 0, 0, 0, 0, 0, 0 };
-    real3 g = real3(0.0);
+    real3 g = rsplat3(0.0);
     for (uint o = point_ptr[p]; o < point_ptr[p + 1]; o++)
     {
         real3 j0 = real3(real(jp[6 * o]), real(jp[6 * o + 1]), real(jp[6 * o + 2]));
@@ -151,13 +203,13 @@ real3x3 symmetric(StructuredBuffer<real> v, uint p)
 {
     real a = v[6 * p], b = v[6 * p + 1], c = v[6 * p + 2];
     real d = v[6 * p + 3], e = v[6 * p + 4], f = v[6 * p + 5];
-    return real3x3(a, b, c, b, d, e, c, e, f);
+    return rmat3(a, b, c, b, d, e, c, e, f);
 }
 
 real lmDiagonal(real diag)
 {
     real scale = real(1.0 + sqrt(max(float(diag), 0.0)));
-    return clamp(diag / (scale * scale), real(1e-6), real(1e32)) * scale * scale;
+    return rclamp(diag / (scale * scale), real(1e-6), real(1e32)) * scale * scale;
 }
 
 real3 loadVector(StructuredBuffer<real> buffer, uint p)
@@ -318,7 +370,7 @@ void pointSolve(
     uint p = tid.x;
     if (p >= count) return;
     real3x3 m = symmetric(v, p);
-    if (m[0][0] == real(0.0) && m[1][1] == real(0.0) && m[2][2] == real(0.0))
+    if (rmat_at(m, 0, 0) == real(0.0) && rmat_at(m, 1, 1) == real(0.0) && rmat_at(m, 2, 2) == real(0.0))
     {
         [ForceUnroll]
         for (uint k = 0; k < 9; k++)
@@ -329,20 +381,20 @@ void pointSolve(
         return;
     }
     real damping = real(inv_radius);
-    m[0][0] += lmDiagonal(m[0][0]) * damping;
-    m[1][1] += lmDiagonal(m[1][1]) * damping;
-    m[2][2] += lmDiagonal(m[2][2]) * damping;
-    real a = m[0][0], b = m[0][1], c = m[0][2], d = m[1][1], e = m[1][2], f = m[2][2];
+    rmat_add(m, 0, 0, lmDiagonal(rmat_at(m, 0, 0)) * damping);
+    rmat_add(m, 1, 1, lmDiagonal(rmat_at(m, 1, 1)) * damping);
+    rmat_add(m, 2, 2, lmDiagonal(rmat_at(m, 2, 2)) * damping);
+    real a = rmat_at(m, 0, 0), b = rmat_at(m, 0, 1), c = rmat_at(m, 0, 2), d = rmat_at(m, 1, 1), e = rmat_at(m, 1, 2), f = rmat_at(m, 2, 2);
     real c00 = d * f - e * e, c01 = c * e - b * f, c02 = b * e - c * d;
     real c11 = a * f - c * c, c12 = b * c - a * e, c22 = a * d - b * b;
     real det = a * c00 + b * c01 + c * c02;
-    real3x3 inv = real3x3(c00, c01, c02, c01, c11, c12, c02, c12, c22) / det;
+    real3x3 inv = rmat_div(rmat3(c00, c01, c02, c01, c11, c12, c02, c12, c22), det);
     bool finite = true;
     [ForceUnroll]
     for (uint k = 0; k < 9; k++)
     {
-        finite = finite && isfinite(float(inv[k / 3][k % 3]));
-        v_inv[9 * p + k] = inv[k / 3][k % 3];
+        finite = finite && isfinite(float(rmat_at(inv, k / 3, k % 3)));
+        v_inv[9 * p + k] = rmat_at(inv, k / 3, k % 3);
     }
     if (!finite || det == real(0.0))
         flags[0] = 1u;
@@ -363,8 +415,8 @@ void clearDense(uint3 tid: SV_DispatchThreadID, RWStructuredBuffer<uint> dense, 
 
 real3x3 loadInverse(StructuredBuffer<real> v_inv, uint p)
 {
-    return real3x3(v_inv[9 * p], v_inv[9 * p + 1], v_inv[9 * p + 2], v_inv[9 * p + 3], v_inv[9 * p + 4],
-                   v_inv[9 * p + 5], v_inv[9 * p + 6], v_inv[9 * p + 7], v_inv[9 * p + 8]);
+    return rmat3(v_inv[9 * p], v_inv[9 * p + 1], v_inv[9 * p + 2], v_inv[9 * p + 3], v_inv[9 * p + 4],
+                 v_inv[9 * p + 5], v_inv[9 * p + 6], v_inv[9 * p + 7], v_inv[9 * p + 8]);
 }
 
 // An exact 64-bit fixed-point add from two 32-bit atomics: the low word's carry goes to the high
@@ -372,7 +424,7 @@ real3x3 loadInverse(StructuredBuffer<real> v_inv, uint p)
 void addDense(RWStructuredBuffer<uint> dense, uint size, int i, int j, real value)
 {
     real scaled = value * real(DENSE_SCALE);
-    int64_t v = int64_t(scaled + (scaled < real(0.0) ? real(-0.5) : real(0.5)));
+    int64_t v = rtoi64(scaled + (scaled < real(0.0) ? real(-0.5) : real(0.5)));
     uint lo = uint(v & 0xffffffffLL);
     uint hi = uint(v >> 32);
     uint k = 2u * (uint(i) * size + uint(j));
@@ -493,7 +545,7 @@ void convertDense(
     for (uint k = tid.x; k < size * size; k += stride)
     {
         uint i = k / size, j = k % size;
-        real value = real(denseValue(dense, k) + denseValue(dense, j * size + i)) / real(DENSE_SCALE);
+        real value = rfromi64(denseValue(dense, k) + denseValue(dense, j * size + i)) / real(DENSE_SCALE);
         if (i == j)
             value += real(damp_y[i]) * real(scale[i]) * real(scale[i]);
         s[k] = value;
@@ -580,11 +632,11 @@ void schurPoint(
     uint p = tid.x;
     if (p >= count || flags[2] != 0u) return;
     uint width = 6u + free_count;
-    real3 t = real3(0.0);
+    real3 t = rsplat3(0.0);
     for (uint o = point_ptr[p]; o < point_ptr[p + 1]; o++)
     {
         Columns c = columnsOf(pose_rows, camera_rows, obs_index, image_camera, o, free_count);
-        real2 e = real2(0.0);
+        real2 e = rsplat2(0.0);
         for (uint k = 0; k < width; k++)
             if (c.rows[k] >= 0)
                 e += real2(real(jc[2 * o * width + k]), real(jc[(2 * o + 1) * width + k])) * vec[c.rows[k]];
@@ -633,7 +685,7 @@ void blockPart(
     if (k < bw && l < bw)
     {
         uint ck = offset + k, cl = offset + l;
-        real3 wk = real3(0.0), wl = real3(0.0);
+        real3 wk = rsplat3(0.0), wl = rsplat3(0.0);
         uint last = bpart_ptr[q + 1];
         for (uint i = bpart_ptr[q]; i < last; i++)
         {
@@ -649,8 +701,8 @@ void blockPart(
             if (i + 1 == last || obs_index[2 * block_obs[i + 1] + 1] != point)
             {
                 acc -= rdot(wk, rmul(loadInverse(v_inv, point), wl));
-                wk = real3(0.0);
-                wl = real3(0.0);
+                wk = rsplat3(0.0);
+                wl = rsplat3(0.0);
             }
         }
     }
@@ -1091,11 +1143,11 @@ void pointBack(
     uint p = tid.x;
     if (p >= count) return;
     uint width = 6u + free_count;
-    real3 acc = real3(0.0);
+    real3 acc = rsplat3(0.0);
     for (uint o = point_ptr[p]; o < point_ptr[p + 1]; o++)
     {
         Columns c = columnsOf(pose_rows, camera_rows, obs_index, image_camera, o, free_count);
-        real2 u = real2(0.0);
+        real2 u = rsplat2(0.0);
         for (uint k = 0; k < width; k++)
             if (c.rows[k] >= 0)
                 u += real2(real(jc[2 * o * width + k]), real(jc[(2 * o + 1) * width + k])) * delta_y[c.rows[k]];
@@ -1168,14 +1220,14 @@ void reduceReal(
 {
     real acc = real(0.0);
     for (uint i = lid; i < count; i += PCG_GROUP)
-        acc = mode == 0u ? acc + values[i] : max(acc, abs(values[i]));
+        acc = mode == 0u ? acc + values[i] : rmax(acc, rabs(values[i]));
     _realTotal[lid] = acc;
     for (uint step = PCG_GROUP / 2; step > 0; step >>= 1)
     {
         GroupMemoryBarrierWithGroupSync();
         if (lid < step)
             _realTotal[lid] = mode == 0u ? _realTotal[lid] + _realTotal[lid + step]
-                                         : max(_realTotal[lid], _realTotal[lid + step]);
+                                         : rmax(_realTotal[lid], _realTotal[lid + step]);
     }
     if (lid == 0)
         scalars[slot] = float(_realTotal[0]);

@@ -146,15 +146,23 @@ def create_device(
     return device
 
 
-def create_slang_session(device: spy.Device, defines: dict[str, str] | None) -> spy.SlangSession:
-    """A session compiling like the device's own, preserving the device's own defines."""
+def create_slang_session(device: spy.Device, defines: dict[str, str] | None,
+                         floating_point_mode: spy.SlangFloatingPointMode | None = None) -> spy.SlangSession:
+    """A session compiling like the device's own, preserving the device's own defines.
+    df64 emulation needs ``floating_point_mode=precise``: its error-free transforms are only
+    exact if the compiler never reassociates or contracts the float arithmetic."""
     # Copied field by field: desc.compiler_options is the device's live object, not a copy.
     own = device.slang_session.desc.compiler_options
     merged = {**device_shader_defines(device), **(defines or {})}
-    if dict(own.defines) == merged:
+    if floating_point_mode is None and "SFM_DF64" in merged:
+        floating_point_mode = spy.SlangFloatingPointMode.precise
+    if dict(own.defines) == merged and floating_point_mode is None:
         return device.slang_session
-    return device.create_slang_session(compiler_options=spy.SlangCompilerOptions({
+    options = {
         "include_paths": own.include_paths,
         "debug_info": own.debug_info,
         "defines": merged,
-    }))
+    }
+    if floating_point_mode is not None:
+        options["floating_point_mode"] = floating_point_mode
+    return device.create_slang_session(compiler_options=spy.SlangCompilerOptions(options))
