@@ -1,0 +1,79 @@
+# Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
+
+"""df64 (double-float) arithmetic validation: GPU results against host fp64 references."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+import slangpy as spy
+
+pytestmark = pytest.mark.gpu
+
+SHADER = Path(__file__).parent / "shaders" / "df64_validate.slang"
+
+
+def _pack_pair(x: np.ndarray) -> np.ndarray:
+    """float64 values as interleaved hi/lo float32 pairs (the df64 storage layout)."""
+    hi = x.astype(np.float32)
+    lo = (x - hi.astype(np.float64)).astype(np.float32)
+    out = np.empty((x.size, 2), dtype=np.float32)
+    out[:, 0] = hi.ravel()
+    out[:, 1] = lo.ravel()
+    return out.reshape(-1)
+
+
+def _unpack_pair(raw: np.ndarray) -> np.ndarray:
+    pairs = raw.reshape(-1, 2).astype(np.float64)
+    return pairs[:, 0] + pairs[:, 1]
+
+
+def test_df64_ops_match_fp64_reference(gpu_device) -> None:
+    device = gpu_device
+    rng = np.random.default_rng(2026)
+    n = 64
+    # Wide dynamic range: keypoint-like [0.1, 4000], tiny residuals, near-cancellation pairs.
+    a = np.concatenate([
+        rng.uniform(0.1, 4000.0, n // 2),
+        rng.uniform(1e-8, 1e-3, n // 2),
+    ])
+    b = np.concatenate([
+        rng.uniform(0.1, 4000.0, n // 2),
+        rng.uniform(1e-8, 1e-3, n // 2),
+    ])
+    # A few exact-cancellation traps: b = -a forces carry propagation through the pair.
+    a[-4:] = [1.5, 1234.5678, 1e-6, 299792458.0]
+    b[-4:] = [1.5000000000001, -1234.5677, 9e-7, 2.5]
+
+    input_arr = np.zeros(n * 4, dtype=np.float32)
+    input_arr.reshape(n, 4)[:, 0:2] = _pack_pair(a).reshape(n, 2)
+    input_arr.reshape(n, 4)[:, 2:4] = _pack_pair(b).reshape(n, 2)
+
+    usage = spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access
+    inp = device.create_buffer(size=input_arr.nbytes, usage=usage, memory_type=spy.MemoryType.device_local)
+    inp.copy_from_numpy(input_arr)
+    out = device.create_buffer(size=n * 5 * 2 * 4, usage=usage, memory_type=spy.MemoryType.device_local)
+    device.wait_for_idle()
+
+    program = device.slang_session.load_program(str(SHADER), ["df64_validate"])
+    kernel = device.create_compute_kernel(program)
+    kernel.dispatch(thread_count=[n, 1, 1], input=inp, output=out)
+    device.wait_for_idle()
+
+    got = _unpack_pair(out.to_numpy().view(np.float32).reshape(-1)).reshape(n, 5)
+    ref = np.stack([a + b, a * b, a / b, a - b, np.sqrt(np.abs(a)) * np.sign(a)], axis=1)
+    # sqrt of negative inputs is defined as 0 in the kernel; clip the reference the same way.
+    ref[:, 4] = np.where(a > 0, np.sqrt(a), 0.0)
+
+    for op_idx, name in enumerate(("add", "mul", "div", "sub", "sqrt")):
+        g, r = got[:, op_idx], ref[:, op_idx]
+        rel = np.abs(g - r) / np.maximum(np.abs(r), 1e-300)
+        worst = rel.max()
+        # df64 carries ~48 bits: relative error must stay near 2^-46, far beyond fp32's 2^-24.
+        assert worst < 1e-13, f"{name}: worst relative error {worst:.3e} (fp32 floor would be ~1e-7)"
+        # and it must be much better than fp32 could do at all:
+        fp32_rel = np.abs(r.astype(np.float32).astype(np.float64) - r) / np.maximum(np.abs(r), 1e-300)
+        assert worst < fp32_rel.max() or fp32_rel.max() < 1e-13, \
+            f"{name}: df64 error {worst:.3e} not better than fp32 storage {fp32_rel.max():.3e}"
