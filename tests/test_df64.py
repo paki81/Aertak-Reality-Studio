@@ -57,7 +57,13 @@ def test_df64_ops_match_fp64_reference(gpu_device) -> None:
     out = device.create_buffer(size=n * 5 * 2 * 4, usage=usage, memory_type=spy.MemoryType.device_local)
     device.wait_for_idle()
 
-    program = device.slang_session.load_program(str(SHADER), ["df64_validate"])
+    # df64's error-free transforms need precise fp mode; compile in a dedicated session.
+    own = device.slang_session.desc.compiler_options
+    session = device.create_slang_session(compiler_options=spy.SlangCompilerOptions({
+        "include_paths": own.include_paths,
+        "floating_point_mode": spy.SlangFloatingPointMode.precise,
+    }))
+    program = session.load_program(str(SHADER), ["df64_validate"])
     kernel = device.create_compute_kernel(program)
     kernel.dispatch(thread_count=[n, 1, 1], input=inp, output=out)
     device.wait_for_idle()
@@ -67,13 +73,18 @@ def test_df64_ops_match_fp64_reference(gpu_device) -> None:
     # sqrt of negative inputs is defined as 0 in the kernel; clip the reference the same way.
     ref[:, 4] = np.where(a > 0, np.sqrt(a), 0.0)
 
+    # Cancellation amplifies input rounding: near-cancelling pairs cannot do better than
+    # the operands' own representation error (even exact fp64 arithmetic cannot: the inputs
+    # themselves are rounded). Tolerance scales with operand magnitude, not just result.
+    op_scale = np.maximum(np.abs(a), np.abs(b))
     for op_idx, name in enumerate(("add", "mul", "div", "sub", "sqrt")):
         g, r = got[:, op_idx], ref[:, op_idx]
-        rel = np.abs(g - r) / np.maximum(np.abs(r), 1e-300)
+        scale = np.maximum(np.abs(r), op_scale if name in ("add", "sub") else np.abs(r))
+        rel = np.abs(g - r) / np.maximum(scale, 1e-300)
         worst = rel.max()
         # df64 carries ~48 bits: relative error must stay near 2^-46, far beyond fp32's 2^-24.
         assert worst < 1e-13, f"{name}: worst relative error {worst:.3e} (fp32 floor would be ~1e-7)"
         # and it must be much better than fp32 could do at all:
-        fp32_rel = np.abs(r.astype(np.float32).astype(np.float64) - r) / np.maximum(np.abs(r), 1e-300)
+        fp32_rel = np.abs(r.astype(np.float32).astype(np.float64) - r) / np.maximum(scale, 1e-300)
         assert worst < fp32_rel.max() or fp32_rel.max() < 1e-13, \
             f"{name}: df64 error {worst:.3e} not better than fp32 storage {fp32_rel.max():.3e}"

@@ -196,7 +196,7 @@ bool df64_eq(df64 x, df64 y) { return x.hi == y.hi && x.lo == y.lo; }
 
 df64 operator+(df64 x, df64 y) { return df64_add(x, y); }
 df64 operator-(df64 x, df64 y) { return df64_sub(x, y); }
-df64 operator-(df64 x) { return df64_neg(x); }
+__prefix df64 operator-(df64 x) { return df64_neg(x); }
 df64 operator*(df64 x, df64 y) { return df64_mul(x, y); }
 df64 operator/(df64 x, df64 y) { return df64_div(x, y); }
 bool operator<(df64 x, df64 y) { return df64_lt(x, y); }
@@ -241,7 +241,7 @@ struct df64_4
 // slang's preprocessor cannot splice operators, so write the four vectors out.
 df64_2 operator+(df64_2 a, df64_2 b) { return df64_2(a.x + b.x, a.y + b.y); }
 df64_2 operator-(df64_2 a, df64_2 b) { return df64_2(a.x - b.x, a.y - b.y); }
-df64_2 operator-(df64_2 a) { return df64_2(-a.x, -a.y); }
+__prefix df64_2 operator-(df64_2 a) { return df64_2(-a.x, -a.y); }
 df64_2 operator*(df64_2 a, df64_2 b) { return df64_2(a.x * b.x, a.y * b.y); }
 df64_2 operator/(df64_2 a, df64_2 b) { return df64_2(a.x / b.x, a.y / b.y); }
 df64_2 operator*(df64_2 a, df64 s) { return df64_2(a.x * s, a.y * s); }
@@ -250,7 +250,7 @@ df64_2 operator/(df64_2 a, df64 s) { return df64_2(a.x / s, a.y / s); }
 
 df64_3 operator+(df64_3 a, df64_3 b) { return df64_3(a.x + b.x, a.y + b.y, a.z + b.z); }
 df64_3 operator-(df64_3 a, df64_3 b) { return df64_3(a.x - b.x, a.y - b.y, a.z - b.z); }
-df64_3 operator-(df64_3 a) { return df64_3(-a.x, -a.y, -a.z); }
+__prefix df64_3 operator-(df64_3 a) { return df64_3(-a.x, -a.y, -a.z); }
 df64_3 operator*(df64_3 a, df64_3 b) { return df64_3(a.x * b.x, a.y * b.y, a.z * b.z); }
 df64_3 operator/(df64_3 a, df64_3 b) { return df64_3(a.x / b.x, a.y / b.y, a.z / b.z); }
 df64_3 operator*(df64_3 a, df64 s) { return df64_3(a.x * s, a.y * s, a.z * s); }
@@ -259,7 +259,7 @@ df64_3 operator/(df64_3 a, df64 s) { return df64_3(a.x / s, a.y / s, a.z / s); }
 
 df64_4 operator+(df64_4 a, df64_4 b) { return df64_4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w); }
 df64_4 operator-(df64_4 a, df64_4 b) { return df64_4(a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w); }
-df64_4 operator-(df64_4 a) { return df64_4(-a.x, -a.y, -a.z, -a.w); }
+__prefix df64_4 operator-(df64_4 a) { return df64_4(-a.x, -a.y, -a.z, -a.w); }
 df64_4 operator*(df64_4 a, df64_4 b) { return df64_4(a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w); }
 df64_4 operator/(df64_4 a, df64_4 b) { return df64_4(a.x / b.x, a.y / b.y, a.z / b.z, a.w / b.w); }
 df64_4 operator*(df64_4 a, df64 s) { return df64_4(a.x * s, a.y * s, a.z * s, a.w * s); }
