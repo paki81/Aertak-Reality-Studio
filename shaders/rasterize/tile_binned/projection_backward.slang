@@ -56,8 +56,15 @@ void projectionBackward(
     fixed_t seed_conic_a = grad_conic_a[gid], seed_conic_b = grad_conic_b[gid];
     fixed_t seed_conic_c = grad_conic_c[gid], seed_amplitude = grad_amplitude[gid];
     // Reset for the next step; untouched slots are already zero, so no capacity-wide clear is needed.
-    if ((seed_mean_x | seed_mean_y | seed_conic_a | seed_conic_b | seed_conic_c | seed_amplitude)
-        != fixed_t(0))
+#ifdef FIXED_POINT_FP32
+    bool any_seed = seed_mean_x != fixed_t(0) || seed_mean_y != fixed_t(0)
+        || seed_conic_a != fixed_t(0) || seed_conic_b != fixed_t(0)
+        || seed_conic_c != fixed_t(0) || seed_amplitude != fixed_t(0);
+#else
+    bool any_seed = (seed_mean_x | seed_mean_y | seed_conic_a | seed_conic_b | seed_conic_c | seed_amplitude)
+        != fixed_t(0);
+#endif
+    if (any_seed)
     {
         grad_mean2d_x[gid] = fixed_t(0); grad_mean2d_y[gid] = fixed_t(0);
         grad_conic_a[gid] = fixed_t(0); grad_conic_b[gid] = fixed_t(0);

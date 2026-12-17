@@ -9,7 +9,17 @@
 // Scale 4096 keeps 1/4096 gradient resolution while allowing signed sums up to
 // about 524k before overflow. It completed the 3,000-step M2 Truck run; larger
 // or higher-gradient scenes have not been stress-tested for accumulator range.
-#ifdef FIXED_POINT_INT32
+#ifdef FIXED_POINT_FP32
+// Apple GPUs have no 64-bit integer atomics but implement fp32 atomic add in
+// hardware (Metal 3.1 atomic_fetch_add_explicit): the accumulator stays in
+// floating point end to end, so there is no quantization at all — the same
+// accumulation the CUDA reference implementations use. fp32 atomics are not
+// order-independent like the integer paths, but training does not depend on
+// bit-exact summation order.
+typealias fixed_t = float;
+static const float FIXED_SCALE = 1.0;
+static const float REMOVAL_COST_SCALE = 1.0;
+#elif defined(FIXED_POINT_INT32)
 typealias fixed_t = int;
 static const float FIXED_SCALE = 4096.0;
 // Removal scores sum squared RGB energy, not linear gradients, so use an
