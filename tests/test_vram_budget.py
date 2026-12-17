@@ -13,6 +13,7 @@ from _colmap_testkit import write_colmap_scene
 from _gpu_testkit import get_gpu_device
 from _pipeline_testkit import TestPipeline
 
+from engine.backend.compute import memory
 from engine.backend.densify.structure_tensor import StructureTensor
 from engine.backend.memory import budget, buffers
 from engine.backend.platform import linux as linux_platform
@@ -96,6 +97,15 @@ def test_linux_query_video_memory_ignores_software_and_igpu_adapters(monkeypatch
     monkeypatch.setattr(linux_platform.sys, "platform", "linux")
     assert linux_platform.query_video_memory("llvmpipe (LLVM 15.0.7, 256 bits)") is None
     assert linux_platform.query_video_memory("Intel(R) Graphics (RPL-S)") is None
+
+
+def test_the_alignment_reads_the_free_memory_outside_windows(monkeypatch) -> None:
+    device = SimpleNamespace(info=SimpleNamespace(adapter_name="a card"))
+    monkeypatch.setattr(memory.sys, "platform", "linux")
+    monkeypatch.setattr(memory, "query_video_memory", lambda name: (24 * GIB, 3 * GIB), raising=False)
+    assert memory.free_bytes(device) == 21 * GIB
+    monkeypatch.setattr(memory, "query_video_memory", lambda name: None, raising=False)
+    assert memory.free_bytes(device) is None
 
 
 @pytest.mark.gpu

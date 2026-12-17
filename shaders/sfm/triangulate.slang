@@ -141,6 +141,12 @@ void rotate(inout real a[16], inout real v[16], uint p, uint q)
     real apq = a[p * 4 + q];
     if (apq == 0.0)
         return;
+#ifdef SFM_DF64
+    // Converged: the angle is far below df64's precision. Dividing by a smaller apq still
+    // overflows fp32's range, and the NaN drops the whole hypothesis.
+    if (dabs(apq) <= 1.0e-20 * (dabs(a[p * 4 + p]) + dabs(a[q * 4 + q])))
+        return;
+#endif
     real theta = (a[q * 4 + q] - a[p * 4 + p]) / (2.0 * apq);
     real at = dabs(theta);
     // theta * theta overflows the fp32 limbs from |theta| ~ 1.8e19, so in df64 the guard

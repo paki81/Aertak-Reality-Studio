@@ -446,7 +446,7 @@ function showProject(id) {
     el("details", {}, el("summary", {}, "Log"), log));
   const tree = el("div", { class: "tree", role: "tree" }), detail = el("div");
   const objects = el("div", { hidden: true }, tree, detail, can("delete") ? el("hr") : null, !can("delete") ? null : el("button", { class: "quiet small", onclick: () => {
-    if (confirm("Delete this project? Its folder, with its photos and models, goes to the Recycle Bin of the PC that runs Aertak.")) {
+    if (confirm("Delete this project? Its folder, with its photos and models, goes to the Recycle Bin (or trash) of the PC that runs Aertak.")) {
       act(() => api("DELETE", `/projects/${id}?files=true`), () => { location.hash = "#/"; });
     }
   } }, "Delete project"));
@@ -601,7 +601,7 @@ function showProject(id) {
           if (name && name.trim()) act(() => api("PATCH", place, { name: name.trim() }), refresh);
         } }, "Rename"),
         !can("delete") ? null : el("button", { class: "quiet", onclick: () => {
-          if (confirm(`Delete ${item.name}? Its files go to the Recycle Bin of the PC that runs Aertak.`)) act(() => api("DELETE", place), refresh);
+          if (confirm(`Delete ${item.name}? Its files go to the Recycle Bin (or trash) of the PC that runs Aertak.`)) act(() => api("DELETE", place), refresh);
         } }, "Delete")),
       files.length && can("download") ? el("div", { class: "files" }, el("h3", {}, "Download"), files.map(f => el("div", { class: "row spread" },
         el("a", { href: `/api/v1/projects/${id}/files/${f.path.split("/").map(encodeURIComponent).join("/")}` }, f.name),

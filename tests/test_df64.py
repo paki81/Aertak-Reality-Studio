@@ -10,6 +10,8 @@ import numpy as np
 import pytest
 import slangpy as spy
 
+from engine.backend.compute.device import create_slang_session
+
 pytestmark = pytest.mark.gpu
 
 SHADER = Path(__file__).parent / "shaders" / "df64_validate.slang"
@@ -136,3 +138,75 @@ def test_df64_constructors_comparisons_and_conversions(gpu_device) -> None:
     for got, ref, name in zip(conv, (3, -3, 3, 2, -2), ("int(11/3)", "int(-11/3)", "uint(11/3)", "int(5/2)", "int(-5/2)")):
         assert got == float(ref), f"{name}: expected {ref}, got {got}"
 
+
+def test_df64_eigenvector_with_vanishing_off_diagonals(gpu_device) -> None:
+    """Jacobi drives the off-diagonal entries to the bottom of fp32's range, where dividing by
+    them gives NaN: the triangulation then lost a hypothesis and took a worse point."""
+    device = gpu_device
+    rng = np.random.default_rng(139)
+    n = 4096
+    # As from triangulation: three clear eigenvalues and a small one, of the point sought.
+    axes = np.linalg.qr(rng.normal(size=(n, 4, 4)))[0]
+    values = np.stack([10.0 ** rng.uniform(-9, -6, n), *rng.uniform(0.5, 200.0, (3, n))], axis=1)
+    matrices = np.einsum("nik,nk,njk->nij", axes, values, axes)
+    # And the entry itself, on every pair of axes the solver rotates.
+    for i, tiny in enumerate((1.2e-38, -2.4e-38, 1e-37, 1e-30, 1e-20, 1e-10)):
+        matrices[i] = np.diag([2.0, 150.0, 30.0, 1e-7])
+        matrices[i][np.triu_indices(4, 1)] = tiny
+    upper = np.triu_indices(4)
+    packed = _pack_pair(matrices[:, upper[0], upper[1]].reshape(-1)).copy()
+
+    usage = spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access
+    inp = device.create_buffer(size=packed.nbytes, usage=usage, memory_type=spy.MemoryType.device_local)
+    inp.copy_from_numpy(packed)
+    out = device.create_buffer(size=n * 4 * 2 * 4, usage=usage, memory_type=spy.MemoryType.device_local)
+    session = device.create_slang_session(compiler_options=spy.SlangCompilerOptions({
+        "include_paths": device.slang_session.desc.compiler_options.include_paths,
+        "floating_point_mode": spy.SlangFloatingPointMode.precise,
+    }))
+    kernel = device.create_compute_kernel(session.load_program(str(SHADER.with_name("df64_eigen.slang")), ["df64_eigen"]))
+    kernel.dispatch(thread_count=[n, 1, 1], input=inp, output=out, count=n)
+    device.wait_for_idle()
+
+    got = _unpack_pair(out.to_numpy().view(np.float32).reshape(-1)).reshape(n, 4)
+    bad = np.flatnonzero(~np.isfinite(got).all(1))
+    assert len(bad) == 0, f"{len(bad)} of {n} eigenvectors are not finite, first {bad[:8]}"
+    assert (got[:, 3] == 1.0).all()
+    # As unit vectors: the dehomogenized point grows without limit as w goes to 0.
+    vector = np.column_stack([got[:, :3], np.ones(n)])
+    vector /= np.linalg.norm(vector, axis=1, keepdims=True)
+    expected = np.linalg.eigh(matrices, UPLO="U")[1][:, :, 0]
+    expected *= np.where(expected[:, 3:] < 0, -1.0, 1.0)
+    assert np.abs(vector - expected).max() < 1e-10
+
+
+@pytest.mark.parametrize("mode, tolerance", [("SFM_NO_DOUBLE", 1e-3), ("SFM_DF64", 1e-9)])
+def test_match_eigenvector_without_doubles(gpu_device, mode, tolerance) -> None:
+    """The two-view refinement on cards without doubles: theta squared overflows as Jacobi
+    converges, and in plain float the square root made NaN of it, so every refinement was lost."""
+    device = gpu_device
+    rng = np.random.default_rng(9)
+    n = 256
+    axes = np.linalg.qr(rng.normal(size=(n, 9, 9)))[0]
+    values = np.column_stack([rng.uniform(0.0, 0.01, n), rng.uniform(1.0, 200.0, (n, 8))])
+    matrices = np.einsum("nik,nk,njk->nij", axes, values, axes)
+    df64 = mode == "SFM_DF64"
+    data = _pack_pair(matrices.reshape(-1)) if df64 else matrices.astype(np.float32).reshape(-1)
+    size = 8 if df64 else 4
+
+    usage = spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access
+    inp = device.create_buffer(size=data.nbytes, struct_size=size, usage=usage, memory_type=spy.MemoryType.device_local)
+    inp.copy_from_numpy(data)
+    out = device.create_buffer(size=n * 9 * size, struct_size=size, usage=usage, memory_type=spy.MemoryType.device_local)
+    session = create_slang_session(device, {mode: "1"})
+    kernel = device.create_compute_kernel(session.load_program(str(SHADER.with_name("match_eigen.slang")), ["match_eigen"]))
+    kernel.dispatch(thread_count=[n, 1, 1], input=inp, output=out, count=n)
+    device.wait_for_idle()
+
+    raw = out.to_numpy().view(np.float32).reshape(-1)
+    got = (_unpack_pair(raw) if df64 else raw.astype(np.float64)).reshape(n, 9)
+    bad = np.flatnonzero(~np.isfinite(got).all(1))
+    assert len(bad) == 0, f"{len(bad)} of {n} eigenvectors are not finite"
+    expected = np.linalg.eigh(matrices)[1][:, :, 0]
+    expected *= np.sign((got * expected).sum(1, keepdims=True))
+    assert np.abs(got - expected).max() < tolerance

@@ -28,7 +28,11 @@ real invSqrtM(real a)
         y = y * (real(1.5) - real(0.5) * a * y * y);
     return y;
 }
+#if defined(SFM_NO_DOUBLE)
+real dsqrt_m(real a) { return sqrt(a); }  // Right for inf too, which a * rsqrt(a) turns into NaN.
+#else
 real dsqrt_m(real a) { return a > real(0.0) ? a * invSqrtM(a) : real(0.0); }
+#endif
 real dsign_m(real a) { return real(a < real(0.0) ? -1.0 : 1.0); }
 
 static const uint ROWS = 64;

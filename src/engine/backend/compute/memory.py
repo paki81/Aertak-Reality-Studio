@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Electronic Arts Inc. All rights reserved.
 
 """Free video memory of a device's adapter, without CUDA: DXGI's budget minus usage on Windows
-(any vendor). None where it cannot be asked."""
+(any vendor), the probes of :mod:`engine.backend.platform` elsewhere. None where it cannot be asked."""
 from __future__ import annotations
 
 import ctypes
@@ -9,6 +9,8 @@ import sys
 import uuid
 
 import slangpy as spy
+
+from engine.backend.platform import query_video_memory
 
 _IID_FACTORY1 = "770aae78-f26f-4dba-a829-253c83d1b387"
 _IID_ADAPTER3 = "645967a4-1392-4310-a798-8053ce3e93fd"
@@ -55,9 +57,10 @@ def adapter_luid(device: spy.Device) -> bytes | None:
 
 
 def free_bytes(device: spy.Device) -> int | None:
-    """Video memory the process may still use on ``device``'s adapter (DXGI budget - usage)."""
+    """Video memory the process may still use on ``device``'s adapter (budget - usage)."""
     if sys.platform != "win32":
-        return None
+        measured = query_video_memory(device.info.adapter_name)
+        return None if measured is None else max(0, measured[0] - measured[1])
     luid = adapter_luid(device)
     if luid is None:
         return None

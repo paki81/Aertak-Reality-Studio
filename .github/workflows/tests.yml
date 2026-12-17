@@ -1,0 +1,44 @@
+# Installs on Linux as a user does, then runs the tests that need no graphics card.
+name: Tests
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    # A branch of this repository is tested at its push: not twice when it has a pull request.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 20
+    env:
+      AERTAK_HOME: /tmp/aertak-test
+      AERTAK_FEEDBACK_URL: http://127.0.0.1:9/none
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: System libraries
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends libatomic1 libx11-6 libxext6 libxrandr2 libxinerama1 \
+            libxcursor1 libxi6 libvulkan1 xvfb xauth fontconfig fonts-dejavu-core
+
+      - run: ./install.sh --dev
+
+      - run: runtime/python/bin/python3 -m ruff check src tests installer
+
+      - name: Tests without a graphics card
+        run: xvfb-run -a runtime/python/bin/python3 -m pytest -q -m "not gpu"

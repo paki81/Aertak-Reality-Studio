@@ -29,6 +29,9 @@ cd Aertak-Reality-Studio
 This builds a Python of its own in `runtime\python`. Nothing is installed system-wide. The
 [layout](README.md#layout) in the README says what is where.
 
+On Linux, which is [being worked on](docs/linux-plan.md), use `./install.sh --dev` and `./start-studio.sh`; the
+Python is `runtime/python/bin/python3`.
+
 ## Test
 
 ```powershell
@@ -66,7 +69,8 @@ Put what `compare` prints in the pull request.
 
 ### Before you send it
 
-No pull request checks run on GitHub yet, so **your own test run is the check**. If you cannot run a
+GitHub runs the code check and the tests that need no graphics card, on Linux. Nothing there has a graphics card,
+so **your own test run is the check** for everything else. If you cannot run a
 backend, say which one: we run it before merging.
 
 ## Pull requests
@@ -91,8 +95,8 @@ For changes to speed or quality, give numbers from before and after on the same 
 
 ### Dependencies
 
-Versions are pinned. Change `pyproject.toml` and `installer/requirements.lock` together, or the release build
-fails. SlangPy brings its own shader compiler, so a new version needs the full tests on Vulkan and Direct3D 12.
+Versions are pinned. Change `pyproject.toml`, `installer/requirements.lock` and `installer/requirements-linux.lock`
+together, or the release build and the tests fail. SlangPy brings its own shader compiler, so a new version needs the full tests on Vulkan and Direct3D 12.
 
 ### AI coding tools
 

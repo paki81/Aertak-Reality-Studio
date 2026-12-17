@@ -49,9 +49,18 @@ void exportPoints(uint3 _group: SV_GroupID, uint _lane: SV_GroupIndex, Structure
     for (uint c = 0; c < 3; c++)
     {
         real v = xyz[3 * ids[i] + c] - origin[c];
-        float hi = float(v);
-        points[6 * i + c] = hi;
-        points[6 * i + 3 + c] = float(v - real(hi));
+#ifdef SFM_DF64
+        points[6 * i + c] = v.hi;
+        points[6 * i + 3 + c] = v.lo;
+#else
+        // float -> double by hand: Mesa's compiler (AMD, Intel) takes double(float(v)) for v, and the rest would be 0.
+        float hi32 = float(v);
+        uint f = asuint(hi32);
+        double hi = (f & 0x7F800000u) == 0u ? 0.0
+            : asdouble(f << 29, (f & 0x80000000u) | (((f >> 23 & 0xFFu) + 896u) << 20) | (f >> 3 & 0xFFFFFu));
+        points[6 * i + c] = hi32;
+        points[6 * i + 3 + c] = float(v - hi);
+#endif
     }
 }
 

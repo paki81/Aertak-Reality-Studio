@@ -19,6 +19,7 @@ nav:
       - Baseline dataset: baseline.md
       - Survey mode: survey-plan.md
       - macOS: macos.md
+      - Linux (plan): linux-plan.md
 # The README's films and pictures; take this out when a page here shows one.
 exclude_docs: |
   /images/

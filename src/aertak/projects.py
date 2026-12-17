@@ -13,6 +13,7 @@ import time
 import uuid
 from pathlib import Path
 
+from aertak import trash
 from aertak.config import read_json, write_json
 
 SUFFIX = ".aertak"
@@ -298,11 +299,11 @@ def add_photos(project: Project, chunk_id: str, folder: Path, keep: bool = False
 
 
 def recycle(path: Path) -> None:
-    """Move a file or folder to the Recycle Bin."""
-    path = Path(path).resolve()
+    """Move a file or folder to the Recycle Bin (the trash, on Linux and Mac)."""
     if os.name != "nt":
-        shutil.rmtree(path) if path.is_dir() else path.unlink()
+        trash.move(path)
         return
+    path = Path(path).resolve()
     import ctypes
     from ctypes import wintypes
 

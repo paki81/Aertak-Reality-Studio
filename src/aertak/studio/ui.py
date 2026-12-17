@@ -8,6 +8,7 @@ from pathlib import Path
 from aertak import APP_NAME, __version__, gpucheck
 from aertak.projects import MODEL
 from aertak.tools import STEP_TITLES, STEPS
+from aertak.trash import BIN
 from engine.frontend.viewer.session import format_count
 from engine.frontend.viewer.ui.studio import (
     ACCENT,
@@ -457,7 +458,7 @@ class StudioPanels:
         if imgui.menu_item_simple(_label(ICON.TRASH, "Delete project..."), None, False,
                                   project["source"] != "import"):
             self._dialog = {"kind": "confirm", "title": f"Delete {project['name']}?",
-                            "body": f"The whole folder goes to the Recycle Bin, with its photos and models:\n"
+                            "body": f"The whole folder goes to the {BIN}, with its photos and models:\n"
                                     f"{project['folder']}\n\nThe original photos it was made from stay.",
                             "button": "Delete",
                             "do": lambda: (link.close_tab(project["id"]),
@@ -1415,7 +1416,7 @@ class StudioPanels:
                             "do": lambda name: link.call("PATCH", path, name=name)}
         if imgui.menu_item_simple("Delete...", None, False, len(project["chunks"]) > 1):
             self._dialog = {"kind": "confirm", "title": f"Delete {chunk['name']}?", "button": "Delete",
-                            "body": "Its alignments and models go to the Recycle Bin.",
+                            "body": f"Its alignments and models go to the {BIN}.",
                             "do": lambda: link.call("DELETE", path)}
 
     def _item_menu(self, st, project, chunk, item) -> None:
@@ -1463,7 +1464,7 @@ class StudioPanels:
             link.reveal(item["folder"])
         if imgui.menu_item_simple("Delete..."):
             self._dialog = {"kind": "confirm", "title": f"Delete {item['name']}?", "button": "Delete",
-                            "body": f"It goes to the Recycle Bin:\n{item['folder']}",
+                            "body": f"It goes to the {BIN}:\n{item['folder']}",
                             "do": lambda: link.call("DELETE", path)}
 
     def _details(self, st) -> None:

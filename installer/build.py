@@ -6,6 +6,7 @@
 
     runtime\\python\\python.exe installer\\build.py            build both
     runtime\\python\\python.exe installer\\build.py --lock     write requirements.lock from this runtime
+    runtime/python/bin/python3 installer/build.py --lock       the same for Linux: requirements-linux.lock
 
 Needs the installed runtime (install.bat) and Windows' own .NET Framework compiler; nothing to download.
 The installer is a small C# program (Setup.cs) with the app appended to it as a zip: the committed
@@ -33,11 +34,12 @@ RUNTIME = ROOT / "runtime" / "python"
 DIST = ROOT / "dist"
 CSC = Path(os.environ.get("WINDIR", r"C:\Windows")) / r"Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 MAGIC = b"AERTAK-PAYLOAD-1"
-LOCK = HERE / "requirements.lock"
+LOCK = HERE / ("requirements.lock" if os.name == "nt" else "requirements-linux.lock")
 RUNTIME_FORMAT = 1  # raise when the staged runtime changes in a way the package list does not show
 # Committed files the installed app does not run from.
 LEFT_OUT = ("tests/", "scripts/", "installer/", "site/", "docs/images/", ".github/", ".claude/", ".gitignore",
-            "MANIFEST.in", "setup.py", "install.bat", "install.ps1", "CONTRIBUTING.md", "AGENTS.md", "patches/",
+            "MANIFEST.in", "setup.py", "install.bat", "install.ps1", "install.sh", "start-aertak.sh",
+            "start-studio.sh", "aertak.sh", ".gitattributes", "CONTRIBUTING.md", "AGENTS.md", "patches/",
             "mkdocs.yml", "docs/CNAME", "docs/index.md")  # The documentation site's own files.
 PYTHON_EXES = ("python.exe", "pythonw.exe")
 # Parts of CPython the app never uses.

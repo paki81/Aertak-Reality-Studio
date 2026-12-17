@@ -13,7 +13,7 @@ from tkinter import messagebox
 
 from aertak import APP_NAME, config, crash, gpucheck, single, update
 from aertak.client import Client
-from aertak.tray import icon
+from aertak.tray import put_icon
 from engine import computer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -27,7 +27,7 @@ class Window:
     def __init__(self) -> None:
         self.root = root = tk.Tk()
         root.title(APP_NAME)
-        root.iconbitmap(default=str(icon()))
+        put_icon(root)
         root.configure(bg=GROUND, padx=28, pady=24)
         root.resizable(False, False)
         self.client = Client()

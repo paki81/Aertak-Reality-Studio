@@ -16,6 +16,8 @@ Run from the repository's root, in PowerShell. Always use the project's own Pyth
 .\runtime\python\python.exe -m pytest -q --require-backends vulkan,d3d12   # everything
 ```
 
+On Linux: `./install.sh --dev`, then `runtime/python/bin/python3` with the same arguments.
+
 Set these before running tests, so they touch neither the user's settings and projects nor the feedback server:
 
 ```powershell
@@ -54,7 +56,8 @@ $env:AERTAK_FEEDBACK_URL = "http://127.0.0.1:9/none"
   write an invented one.
 - **Measure memory, do not guess it.** The work must also fit on small graphics cards.
 - **Settings, command line flags and project files are used by existing projects.** Keep old ones readable.
-- **Pinned versions change in `pyproject.toml` and `installer/requirements.lock` together.**
+- **Pinned versions change in `pyproject.toml`, `installer/requirements.lock` and `installer/requirements-linux.lock`
+  together.**
 
 ## Tests
 

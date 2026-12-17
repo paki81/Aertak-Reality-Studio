@@ -29,6 +29,7 @@ from typing import Callable
 
 import numpy as np
 
+from engine.processes import kill_tree
 from engine.sfm import cube
 from engine.sfm.correspondences import FEATURE_SIZE, Correspondences
 from engine.sfm.gpu import Gpu
@@ -576,13 +577,8 @@ class EngineProcess:
         threading.Thread(target=self._pump, daemon=True, name="survey-engine-pipe").start()
 
     def stop(self) -> None:
-        if self.proc is None or self.proc.poll() is not None:
-            return
-        if sys.platform == "win32":
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.proc.pid)],
-                           capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
-        else:
-            self.proc.terminate()
+        if self.proc is not None:
+            kill_tree(self.proc)
 
     def _pump(self) -> None:
         try:

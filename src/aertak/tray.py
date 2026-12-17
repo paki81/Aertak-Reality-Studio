@@ -34,6 +34,16 @@ def icon() -> Path:
     return Path(__file__).with_name("aertak-black.ico" if light else "aertak-white.ico")
 
 
+def put_icon(root) -> None:
+    """The symbol on a Tk window and those it opens."""
+    if os.name == "nt":
+        root.iconbitmap(default=str(icon()))
+        return
+    from PIL import Image, ImageTk       # Outside Windows Tk reads no .ico files.
+    root.icon_image = ImageTk.PhotoImage(Image.open(Path(__file__).with_name("aertak.ico")), master=root)
+    root.iconphoto(True, root.icon_image)
+
+
 class _Icon(ctypes.Structure):
     _fields_ = [("size", wintypes.DWORD), ("window", wintypes.HWND), ("id", wintypes.UINT),
                 ("flags", wintypes.UINT), ("message", wintypes.UINT), ("icon", wintypes.HANDLE),

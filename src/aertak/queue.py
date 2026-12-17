@@ -19,6 +19,7 @@ from aertak.projects import ALIGNMENT, BUSY, DONE, FAILED, MODEL, QUEUED, RUNNIN
 from aertak.tools import ALIGN, PRODUCTS, REFINE, STEP_TITLES, TRAIN, tool
 from aertak.work.job import MARK
 from engine import computer
+from engine.processes import kill_tree
 
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 KEEP_RUNS = 200
@@ -217,7 +218,7 @@ class Queue:
     def close(self) -> None:
         self.closing = True
         for proc in list(self.procs.values()):
-            kill(proc)
+            kill_tree(proc)
 
     def _save(self, now: bool = False) -> None:
         if not now and time.time() - self._saved < 2.0:
@@ -248,7 +249,7 @@ class Queue:
                 if proc is None:
                     self._stopping.pop(run_id)
                 elif now - since > STOP_WAIT:
-                    kill(proc)
+                    kill_tree(proc)
             for run_id, seen in list(self._watched.items()):
                 if now - seen > WATCH_S:
                     self._watched.pop(run_id)
@@ -484,14 +485,6 @@ class Queue:
                     if project is not None:
                         self._mark(project, run, s, state)
         self._save(True)
-
-
-def kill(proc: subprocess.Popen) -> None:
-    if os.name == "nt":
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True,
-                       creationflags=NO_WINDOW)
-    else:
-        proc.kill()
 
 
 def _photo_px(folders: list[str]) -> int:
