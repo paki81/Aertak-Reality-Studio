@@ -41,7 +41,8 @@ def test_wheel_and_sdist_include_shader_resources(tmp_path):
     cached_wheel = _build(source, "build_wheel", tmp_path / "cached")
     sdist = _build(source, "build_sdist", tmp_path / "sdist")
 
-    modules = {p.relative_to(root / "src").as_posix(): p for p in (root / "src/engine").rglob("*.py")}
+    modules = {p.relative_to(root / "src").as_posix(): p for p in (root / "src/engine").rglob("*")
+               if p.suffix in (".py", ".jpg")}
     shaders = {p.relative_to(root / "shaders").as_posix(): p for p in (root / "shaders").rglob("*.slang")}
     notices = {name: (root / name).read_bytes() for name in ("LICENSE", "NOTICE.md")}
     with tarfile.open(sdist) as archive:

@@ -6,6 +6,7 @@
 #include "../common/types.slang"
 #include "../common/math.slang"
 #include "blend_weight.slang"
+#include "focus.slang"
 
 static const uint ACTION_KEEP  = 0;
 static const uint ACTION_SPLIT = 1;
@@ -26,8 +27,11 @@ void decideActionsSimple(
     uniform float scale_thresh,
     uniform float t_opacity,
     uniform float t_big_scale,      // world-space; caller passes prune_scale3d * scene_scale
+    uniform float scene_extent,     // beyond it t_big_scale grows with the square of the distance; 0 = it does not
+    uniform float3 scene_center,
     uniform uint allow_scale_prune, // 0 until after the first opacity reset (matches gsplat)
     uniform float min_blend_weight, // pixels per visible view; 0 disables
+    uniform float3 focus_center, uniform float3 focus_half, uniform float2 focus_turn,
     uniform uint max_splats)
 {
     uint i = dtid.x;
@@ -54,7 +58,10 @@ void decideActionsSimple(
     }
 
     // Prune too-big splats only after the first opacity reset, so big init blobs get subdivided first.
-    if (allow_scale_prune != 0u && max_scale > t_big_scale)
+    // Near the cameras giant ones hang as haze in the air, where no photo corrects them; a soft, far
+    // background is made of them.
+    float far = scene_extent > 0.0 ? max(1.0, distance(g.mean, scene_center) / scene_extent) : 1.0;
+    if (allow_scale_prune != 0u && max_scale > t_big_scale * far * far)
     {
         action[i] = ACTION_PRUNE;
         return;
@@ -73,7 +80,7 @@ void decideActionsSimple(
     if (vis > 0)
         avg_grad = fromFixed(grad_mean_2d_mag_accum[i]) / float(vis);
 
-    if (avg_grad > grad_thresh)
+    if (avg_grad > grad_thresh && inFocus(g.mean, focus_center, focus_half, focus_turn))
     {
         if (max_scale > scale_thresh)
             action[i] = ACTION_SPLIT;

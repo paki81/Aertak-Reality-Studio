@@ -14,12 +14,30 @@ float4 loadClamped(Texture2D<float4> image, int2 p, int2 size)
     return image.Load(int3(clamp(p, int2(0, 0), size - 1), 0));
 }
 
+// The sky in a direction (east, north, up), from an equirectangular picture: north in the middle, up at the top.
+float3 skyAt(Texture2D<float4> sky, float3 dir)
+{
+    uint w, h;
+    sky.GetDimensions(w, h);
+    dir = normalize(dir);
+    float turn = dot(dir.xy, dir.xy) > 1e-12 ? atan2(dir.x, dir.y) : 0.0;
+    float2 s = float2(turn / 6.28318530718 + 0.5, acos(clamp(dir.z, -1.0, 1.0)) / 3.14159265359)
+             * float2(w, h) - 0.5;
+    int2 i0 = int2(floor(s));
+    float2 f = s - float2(i0);
+    int x0 = (i0.x + int(w)) % int(w), x1 = (x0 + 1) % int(w);
+    int y0 = clamp(i0.y, 0, int(h) - 1), y1 = clamp(i0.y + 1, 0, int(h) - 1);
+    return lerp(lerp(sky.Load(int3(x0, y0, 0)).rgb, sky.Load(int3(x1, y0, 0)).rgb, f.x),
+                lerp(sky.Load(int3(x0, y1, 0)).rgb, sky.Load(int3(x1, y1, 0)).rgb, f.x), f.y);
+}
+
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void presentViewport(
     uint3 dtid: SV_DispatchThreadID,
     Texture2D<float4> output_image,
     Texture2D<float4> compare_image,
+    Texture2D<float4> sky_image,
     RWTexture2D<float4> present_image,
     uniform uint2 dst_size,
     uniform int4 viewport,
@@ -30,7 +48,11 @@ void presentViewport(
     uniform float3 chrome,
     uniform float vignette,
     uniform float compare_split,
-    uniform uint2 compare_size)
+    uniform uint2 compare_size,
+    uniform uint has_sky,
+    uniform float3 sky_corner,
+    uniform float3 sky_right,
+    uniform float3 sky_down)
 {
     uint2 p = dtid.xy;
     if (p.x >= dst_size.x || p.y >= dst_size.y) return;
@@ -49,6 +71,9 @@ void presentViewport(
         present_image[p] = float4(bg, 1.0);
         return;
     }
+
+    if (has_sky != 0)
+        bg = skyAt(sky_image, sky_corner + uv.x * sky_right + uv.y * sky_down);
 
     bool other = compare_split >= 0.0 && uv.x < compare_split;
     int2 size = other ? int2(compare_size) : int2(src_size);

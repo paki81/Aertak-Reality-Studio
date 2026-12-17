@@ -538,6 +538,59 @@ def test_a_photo_shows_the_region_where_it_should():
     assert not region.pixels(away).any()
 
 
+def test_training_in_a_region_keeps_the_points_behind_it():
+    """Without them, splats in the air inside the region imitate what the photos show behind it."""
+    from functools import partial
+    from types import SimpleNamespace
+
+    from aertak.region import Region, TrainingRegion
+    from engine.data.colmap import ColmapDataset
+    from engine.data.dataset import simple_camera
+    from engine.frontend.app import TrainingApplication
+    from engine.frontend.scene import SceneContext
+    here = TrainingRegion(Region(np.zeros(3), np.array([1.0, 1.0, 1.0])))
+    cameras = [simple_camera(width=200, height=200, eye=(0.0, -10.0, 0.0), target=(0.0, 0.0, 0.0), up=(0.0, 0.0, 1.0)),
+               simple_camera(width=200, height=200, eye=(-10.0, 0.0, 0.0), target=(0.0, 0.0, 0.0), up=(0.0, 0.0, 1.0))]
+    subject = [[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]]
+    behind = [[0.0, 8.0, 0.0], [0.3, 8.0, -0.5], [8.0, 0.2, 0.4]]
+    in_front = [[0.0, -5.0, 0.0]]
+    beside = [[6.0, 6.0, 0.0], [0.0, 5.0, 4.0]]   # in the photos, but not where they show the region
+    back = [[0.0, -14.0, 0.0]]                    # behind the first camera, beside the second's region
+    means = np.array(subject + behind + in_front + beside + back, np.float32)
+    assert here.shown(means, cameras).tolist() == [True] * 6 + [False] * 3
+    assert not here.shown(means, []).any() and len(here.shown(means[:0], cameras)) == 0
+
+    points = {"means": means, "opacities": np.arange(9, dtype=np.float32)}
+    images = [SimpleNamespace(camera=c) for c in cameras]
+    scene = SceneContext(ColmapDataset(images, Path(), points), 200, 200, 2, 9, 1.0, [0, 1], [], 8,
+                         np.zeros(3), np.ones(3))
+    app = SimpleNamespace(region=here, refine_seed=None)
+    app._around_region = partial(TrainingApplication._around_region, app)
+    kept = TrainingApplication._apply_region(app, scene)
+    assert kept.initial_gaussian_count == 6
+    assert kept.colmapScene.initial_points["opacities"].tolist() == [0, 1, 2, 3, 4, 5]
+    assert kept.morton_max[1] >= 8.0
+    # They stay coarse, unless the region is empty and everything is trained.
+    assert TrainingApplication._grows_only_inside(app, kept.colmapScene.initial_points)
+    assert not TrainingApplication._grows_only_inside(app, {"means": means[2:]})
+
+    # Refining a model cut to the region needs them too, as new splats next to the trained ones.
+    model = {"means": np.zeros((3, 3), np.float32), "opacities": np.full(3, 0.9, np.float32),
+             "opacity_logits": np.full(3, 2.2, np.float32), "filter_3d": np.ones(3, np.float32),
+             "features_rest": np.ones((3, 9), np.float32), "mip_kernel_size": 0.1}
+    app.refine_seed, app.refine_cameras, app.args = model, None, SimpleNamespace(max_splats=10)
+    points["opacities"] = np.full(9, 0.5, np.float32)
+    start = TrainingApplication._apply_refine(app, scene)
+    seeds = start.colmapScene.initial_points
+    assert not TrainingApplication._grows_only_inside(app, seeds)   # the model has nothing behind it yet
+    assert start.initial_gaussian_count == 7 and app.args.max_splats == 14
+    assert np.array_equal(seeds["means"][3:], means[2:6]) and seeds["mip_kernel_size"] == 0.1
+    assert seeds["opacity_logits"] == pytest.approx([2.2] * 3 + [0.0] * 4)
+    assert seeds["features_rest"].shape == (7, 9) and not seeds["features_rest"][3:].any()
+    app.region = None
+    assert TrainingApplication._apply_refine(app, scene).colmapScene.initial_points is model
+
+
 def test_a_region_is_the_default_until_it_is_changed(tmp_path, monkeypatch):
     from aertak import region
     place, folder = tmp_path / "place", tmp_path / "item"

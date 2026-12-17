@@ -200,3 +200,19 @@ def test_removal_cost_int32_matches_omission_and_saturates(gpu_device) -> None:
     assert saturated[0] == int32_max
     assert 0 < saturated[1] < int32_max
     assert saturated[2] == 0
+
+
+def test_giant_splats_are_pruned_near_the_cameras_and_kept_far_away(gpu_device) -> None:
+    """Near the scene they hang as haze around the model; a soft, far background is made of them."""
+    pipeline = _pipeline(gpu_device)
+    splats = _splats([0.0, 0.0, 0.0, 0.0], [5.0, 5.0, 50.0, 50.0], [0.9] * 4)
+    splats["log_scales"][:, 1] = np.log(np.array([0.9, 1.5, 20.0, 30.0], np.float32))
+    # At 50, five times the scene's size, the limit is 25 times as large.
+    for extent, left in ((10.0, [0.9, 20.0]), (0.0, [0.9])):
+        pipeline.set_primitive_from_numpy(**splats)
+        pipeline.densify_stats.clear()
+        pipeline.simple_densifier.run(DensifyConfig(), grad_thresh=1e9, prune_big_scale=1.0, scene_extent=extent)
+        gpu_device.wait_for_idle()
+        count = pipeline.primitives.count()
+        scales = np.exp(pipeline.primitives.read()["log_scale"][:count].max(axis=1))
+        np.testing.assert_allclose(np.sort(scales), left, rtol=1e-4)

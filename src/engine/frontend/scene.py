@@ -37,6 +37,11 @@ class SceneContext:
     morton_min: np.ndarray
     morton_max: np.ndarray
 
+    def camera_center(self) -> np.ndarray:
+        """The middle of the cameras, in the frame the model is trained in."""
+        views = np.stack([np.asarray(image.camera.view_matrix, np.float64) for image in self.colmapScene.images])
+        return -np.einsum("nji,nj->ni", views[:, :3, :3], views[:, :3, 3]).mean(axis=0)
+
     def camera_sets(self) -> tuple[CameraSet, CameraSet]:
         return split_camera_sets(self.colmapScene.images, self.test_indices, self.train_indices)
 

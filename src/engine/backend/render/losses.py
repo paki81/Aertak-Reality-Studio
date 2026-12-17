@@ -65,6 +65,7 @@ class ImageLoss(ComputePass):
                     frame_dim=dims,
                     lambda_ssim=config.ssim_weight,
                     w_alpha=config.alpha_weight,
+                    w_solid=config.solid_weight,
                     lambda_l2=config.l2_weight,
                     **stbn_kwargs)
         else:
@@ -76,5 +77,6 @@ class ImageLoss(ComputePass):
                     dL_dC=r.image_gradient,
                     frame_dim=dims,
                     w_alpha=config.alpha_weight,
+                    w_solid=config.solid_weight,
                     lambda_l2=config.l2_weight,
                     **stbn_kwargs)

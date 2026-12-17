@@ -18,6 +18,7 @@ with TemporaryDirectory(prefix="aertak-wheel-") as wheel_stage:
         packages=find_packages("src") + ["engine.shaders"],
         package_dir={"": "src", "engine.shaders": "shaders"},
         include_package_data=False,
-        package_data={"aertak": ["*.ico"], "engine.shaders": ["**/*.slang"], "aertak.web": ["static/*", "static/vendor/*"]},
+        package_data={"aertak": ["*.ico"], "engine.shaders": ["**/*.slang"], "aertak.web": ["static/*", "static/vendor/*"],
+                      "engine.frontend.viewer": ["skies/*.jpg"]},
         options=options,
     )

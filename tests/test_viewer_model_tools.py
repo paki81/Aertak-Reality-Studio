@@ -123,6 +123,8 @@ def test_floaters_are_hidden_but_kept_in_the_model(gpu_device) -> None:
     viewer = Viewer(gpu_device, width=32, height=32, max_splats=1600)
     viewer.show_model(data)
     cam = simple_camera(32, 32, eye=(0.0, 0.0, -1.0), target=(0.0, 0.0, 4.0))
+    assert viewer._lod_count(False, cam) is None  # Shown, unless asked to hide them.
+    viewer.workspace.hide_floaters = True
     assert viewer._lod_count(False, cam) == 1597
     assert len(viewer.read_model()["means"]) == 1600
     assert (viewer._read_means()[:, 2] > 0).all()

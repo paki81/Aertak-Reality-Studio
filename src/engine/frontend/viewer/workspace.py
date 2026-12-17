@@ -151,7 +151,7 @@ class Workspace:
         self.lod_moving = 0.35
         self.lod_static = 1.0
         self.view_cap = 10_000_000
-        self.hide_floaters = True
+        self.hide_floaters = False
         self.map = MapState()
         self.fly: FlyTo | None = None
         self.tour: int = -1

@@ -46,7 +46,10 @@ from engine.frontend.viewer.camera import (  # noqa: F401 - re-exported for call
     _build_view_matrix,
     _fovy_from_proj,
 )
-from engine.frontend.viewer.session import ERROR, MODE_HUB, Session
+from engine.frontend.viewer.session import ERROR, MODE_HUB, WARN, Session
+from engine.frontend.viewer.skybox import FILTERS as SKY_FILTERS
+from engine.frontend.viewer.skybox import Skybox
+from engine.frontend.viewer.skybox import rays as sky_rays
 from engine.frontend.viewer.workspace import Workspace
 from engine.frontend.viewer.ui import InputMap, Panel, Rect
 from engine.frontend.viewer.ui import studio
@@ -250,8 +253,11 @@ class _Presenter:
     def record(self, encoder: spy.CommandEncoder, *, source: spy.Texture, src_size: tuple[int, int],
                viewport: Rect, has_scene: bool, background: int,
                compare: spy.Texture | None = None, compare_size: tuple[int, int] = (1, 1),
-               compare_split: float = -1.0) -> spy.Texture:
+               compare_split: float = -1.0, sky: spy.Texture | None = None,
+               sky_rays: np.ndarray | None = None) -> spy.Texture:
         w, h = self._size
+        has_sky = sky is not None and sky_rays is not None
+        corner, right, down = sky_rays if has_sky else np.zeros((3, 3))
         top, bottom, vignette = studio.background_colors(background)
         self._kernel.dispatch(
             thread_count=[w, h, 1], command_encoder=encoder,
@@ -265,7 +271,10 @@ class _Presenter:
             src_size=spy.uint2(max(1, src_size[0]), max(1, src_size[1])),
             has_scene=1 if has_scene else 0,
             bg_top=spy.float3(*top), bg_bottom=spy.float3(*bottom),
-            chrome=spy.float3(*studio.CHROME), vignette=float(vignette))
+            chrome=spy.float3(*studio.CHROME), vignette=float(vignette),
+            sky_image=sky if has_sky else source, has_sky=1 if has_sky else 0,
+            sky_corner=spy.float3(*map(float, corner)), sky_right=spy.float3(*map(float, right)),
+            sky_down=spy.float3(*map(float, down)))
         return self.texture
 
 
@@ -351,6 +360,8 @@ class Viewer:
         self._last_scene_s = 0.0
         self._frame_budget_off = threading.Event()
         self.view_settings = studio.ViewportSettings()
+        self._sky_camera: tuple | None = None  # The camera of the frame on screen, and the scene's up.
+        self._choose_sky = threading.Event()
         self._rig = CameraRig(fovy=fovy, render_size=(width, height),
                               camera_sets=camera_sets,
                               on_change=self.invalidate_scene)
@@ -1175,6 +1186,17 @@ class Viewer:
         self.state.notify("Horizon levelled to the current view")
         print("[Viewer] up reference set to current view")
 
+    def _pick_sky(self) -> None:
+        """Ask for a 360-degree image to show behind the model; cancelling changes nothing."""
+        try:
+            path = spy.platform.open_file_dialog([spy.platform.FileDialogFilter(*f) for f in SKY_FILTERS])
+        except (AttributeError, OSError, RuntimeError) as error:
+            self.state.notify(f"File dialog unavailable: {error}", WARN)
+            return
+        if path:
+            self.view_settings.sky = str(path)
+            self.invalidate_scene()
+
     def _save_frame(self) -> None:
         """Write the last rendered frame to a PNG for offline diffing against the eval output."""
         try:
@@ -1307,6 +1329,7 @@ class Viewer:
             commands=studio.UiCommands(
                 quit=lambda: self.stop(),
                 save_frame=self._grab.set,
+                choose_sky=self._choose_sky.set,
                 level_horizon=self._set_up_ref,
                 frame_scene=self._rig.frame_scene,
                 focus_center=self._rig.focus_center,
@@ -1431,6 +1454,8 @@ class Viewer:
                  "last_click": 0.0, "last_pos": (0.0, 0.0), "hover": (-1.0, -1.0)}
         keys = self._build_input(mouse)
         presenter = _Presenter(self.device, self._slang_session)
+        skybox = Skybox(self.device, ready=self.invalidate_scene,
+                        problem=lambda text: self.state.notify(text, WARN))
 
         use_studio = studio.available()
         ui = None
@@ -1704,6 +1729,7 @@ class Viewer:
                             rh = max(1, min(self.height, int(rh * fit)))
                     self._pipeline.rasterizer.set_frame_size(rw, rh)
                     camera = self._rig.camera(rw, rh, viewport.w / max(1.0, viewport.h))
+                    self._sky_camera = camera, self.workspace.vertical()
                     pool = gpu_clock["pool"]
                     if pool is not None:
                         enc.write_timestamp(pool, 0)
@@ -1743,6 +1769,7 @@ class Viewer:
                     self._camera_signature = self._camera_state(viewport)
                     rendered = True
                 presenter.ensure(w, h)
+                sky = skybox.texture(enc, studio.sky_source(self.view_settings))
                 comparing = self._compare is not None and self.workspace.compare_split >= 0.0
                 present = presenter.record(
                     enc, source=self._pipeline.buffers.raster.output_image,
@@ -1750,7 +1777,9 @@ class Viewer:
                     background=self.view_settings.background,
                     compare=self._compare.buffers.raster.output_image if comparing else None,
                     compare_size=self._scene_size,
-                    compare_split=self.workspace.compare_split if comparing else -1.0)
+                    compare_split=self.workspace.compare_split if comparing else -1.0,
+                    sky=sky, sky_rays=sky_rays(*self._sky_camera, self.view_settings.sky_turn)
+                    if sky is not None and self._sky_camera is not None else None)
                 enc.blit(surface_tex, present)
                 if ui is not None:
                     ui.render(surface_tex, enc)
@@ -1918,6 +1947,9 @@ class Viewer:
 
                 try:
                     render_frame(dt)
+                    if self._choose_sky.is_set():
+                        self._choose_sky.clear()
+                        self._pick_sky()
                     self._last_error = None
                     failures = 0
                 except Exception as e:

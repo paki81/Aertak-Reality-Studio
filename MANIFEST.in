@@ -2,5 +2,6 @@ include LICENSE NOTICE.md README.md
 graft shaders
 recursive-include src/aertak *.ico
 recursive-include src/aertak/web/static *
+recursive-include src/engine/frontend/viewer/skies *.jpg
 prune tests
 global-exclude __pycache__ *.pyc

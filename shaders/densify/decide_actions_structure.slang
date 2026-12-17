@@ -4,6 +4,7 @@
 #include "../common/math.slang"
 #include "../common/waves.slang"
 #include "blend_weight.slang"
+#include "focus.slang"
 
 static const uint ACTION_KEEP  = 0;
 static const uint ACTION_SPLIT = 1;
@@ -45,6 +46,7 @@ void decideActionsStructure(
     uniform float split_power, uniform uint max_split_factor,
     uniform float t_opacity, uniform float dense_scale,
     uniform float min_blend_weight,
+    uniform float3 focus_center, uniform float3 focus_half, uniform float2 focus_turn,
     uniform uint max_splats)
 {
     uint gaussian_idx = dtid.x;
@@ -80,7 +82,8 @@ void decideActionsStructure(
 
     bool is_prune = ((low_ratio > tau_prune) && seen) || (opacity < t_opacity)
         || isUnderweight(blend_weight_accum[gaussian_idx], vis, min_blend_weight);
-    bool triggered = (high_ratio > tau_split) && is_grad_high && seen;
+    bool triggered = (high_ratio > tau_split) && is_grad_high && seen
+        && inFocus(g.mean, focus_center, focus_half, focus_turn);
 
     if (is_prune)
     {

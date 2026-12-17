@@ -218,3 +218,10 @@ others), OpenCV (Apache 2.0), Pillow (MIT-CMU), imgui-bundle (MIT), ONNX Runtime
 Starlette and Uvicorn (BSD 3-Clause), with their dependencies, and plyfile (GPL 3.0 or later,
 used to read and write `.ply` files). Each package's licence is installed with it, in its
 `*.dist-info` folder under `runtime\python\Lib\site-packages`.
+
+## Skies of the 3D viewer
+
+The pictures in `src/engine/frontend/viewer/skies` are smaller copies of 360-degree skies from
+[Poly Haven](https://polyhaven.com), in the public domain (CC0): [Kloofendal 48d Partly Cloudy](https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky),
+[Kloofendal 43d Clear](https://polyhaven.com/a/kloofendal_43d_clear_puresky), [Kloofendal Overcast](https://polyhaven.com/a/kloofendal_overcast_puresky),
+[Belfast Sunset](https://polyhaven.com/a/belfast_sunset_puresky) and [Kloppenheim 02](https://polyhaven.com/a/kloppenheim_02_puresky).

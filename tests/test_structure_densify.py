@@ -173,6 +173,42 @@ def test_no_split_when_gradient_low(gpu_device) -> None:
     assert _count(p) == 1
 
 
+@pytest.mark.parametrize("mode", ["structure", "simple"])
+def test_only_splats_in_focus_grow(gpu_device, mode) -> None:
+    """A region keeps the splats around it, but only those inside split or clone."""
+    p = _setup(gpu_device)
+    # In a box turned by 30 degrees; beside it, though in the box if it were not turned; above it.
+    means = np.array([[1.6, 0.9, 0.0], [1.9, -0.3, 0.0], [0.0, 0.0, 3.0]], np.float32)
+    n = len(means)
+    p.set_gaussians(means=means, log_scales=np.full((n, 3), np.log(0.1), np.float32),
+                    rot_quats=np.tile(np.array([1, 0, 0, 0], np.float32), (n, 1)),
+                    opacities=np.full(n, 0.9, np.float32), color_logits=np.zeros((n, 3), np.float32))
+
+    def tick() -> int:
+        before = _count(p)
+        b, fmt = p.buffers, fixed_point_format(p.kernels.session)
+        marks = (np.arange(p.max_splats) < before)
+        b.densification.visibility_count.storage.copy_from_numpy(marks.astype(np.uint32))
+        b.densification.grad_mean_2d_mag.storage.copy_from_numpy(marks.astype(fmt.dtype) * int(fmt.scale))
+        if mode == "simple":
+            p.simple_densifier.run(DensifyConfig(), grad_thresh=0.0, scale_thresh=1.0, allow_scale_prune=False)
+        else:
+            b.eta.n_total.storage.copy_from_numpy(marks.astype(np.uint32))
+            b.eta.components["n_high"].storage.copy_from_numpy(marks.astype(np.uint32))
+            p.structure_densifier.densify(StructureConfig(dense_scale=0.2, grad_threshold=0.0))
+        p.runtime.wait_for_idle()
+        return _count(p) - before
+
+    for densifier in (p.simple_densifier, p.structure_densifier):
+        densifier.focus_on(half=(2.0, 0.5, 1.0), yaw_deg=30.0)
+    assert tick() == 1
+    new = p.primitives.read()["mean"][n]
+    assert np.allclose(new, means[0], atol=1e-5)
+    for densifier in (p.simple_densifier, p.structure_densifier):
+        densifier.focus_on()
+    assert tick() == 4
+
+
 def test_prune_low_ratio(gpu_device) -> None:
     """low_ratio = 10/10 = 1.0 > tau_prune -> prune (over-resolved)."""
     p = _setup(gpu_device)
@@ -332,7 +368,7 @@ def test_full_controller_tick_includes_mip_timing_and_queue(gpu_device) -> None:
     controller = DensificationController(
         pipeline=p, args=SimpleNamespace(reset_every=1200),
         densify_mode=DensificationMode.STRUCTURE_AWARE, densify_cfg=DensifyConfig(),
-        structure_cfg=StructureConfig(opacity_cap=0, max_split_factor=8), extent=1,
+        structure_cfg=StructureConfig(opacity_cap=0, max_split_factor=8), extent=1, center=(0, 0, 0),
         image_width=64, image_height=64,
         morton_world_min=np.array([-2, -2, 0], np.float32),
         morton_world_max=np.array([2, 2, 6], np.float32),
@@ -787,6 +823,7 @@ def test_eta_max_scale_is_independent_of_int32_fixed_point(gpu_device) -> None:
         densify_children_sum=b.structure.children_sum.storage,
         selected_parents=b.densification.valid_mask.storage,
         selected_count=b.densification.post_count.storage,
+        **p.structure_densifier._focus,
         tau_split=0.8, tau_prune=0.8, grad_threshold_internal=0.1,
         split_power=0.5, max_split_factor=8, t_opacity=0.005, dense_scale=0.0,
         min_blend_weight=0.0, max_splats=p.max_splats,

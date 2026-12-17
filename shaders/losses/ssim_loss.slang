@@ -185,6 +185,7 @@ void ssimGradient(
     uniform uint2 frame_dim,
     uniform float lambda_ssim,
     uniform float w_alpha,
+    uniform float w_solid,
     uniform float lambda_l2)
 {
     uint t = gtid.y * TILE + gtid.x;
@@ -276,6 +277,8 @@ void ssimGradient(
     float grad_alpha = 0.0;
     if (w_alpha > 0.0)
         grad_alpha = w_alpha * sign(rendered.a - target.a);
+    else
+        grad_alpha = solidGrad(rendered.a, target.rgb, w_solid);
 
     dL_dC[p] = float4(grad_rgb * stbn_scale, grad_alpha * stbn_scale);
 }

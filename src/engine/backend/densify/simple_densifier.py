@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import slangpy as spy
+
 from engine.backend.densify.densifier import Densifier
 
 
@@ -22,6 +24,8 @@ class SimpleDensifier(Densifier):
         grad_thresh: float = 0.0002,
         scale_thresh: float | None = None,
         prune_big_scale: float | None = None,
+        scene_extent: float = 0.0,
+        scene_center=(0.0, 0.0, 0.0),
         allow_scale_prune: bool = True,
         carry_eta: bool = False,
         min_blend_weight: float = 0.0,
@@ -48,8 +52,11 @@ class SimpleDensifier(Densifier):
                 scale_thresh=scale_thresh,
                 t_opacity=cfg.t_opacity,
                 t_big_scale=big_scale,
+                scene_extent=float(scene_extent),
+                scene_center=spy.float3(*(float(v) for v in scene_center)),
                 allow_scale_prune=1 if allow_scale_prune else 0,
                 min_blend_weight=float(min_blend_weight),
+                **self._focus,
                 max_splats=capacity)
             self._snapshot_count(primitive.active_count, r.pre_count)
             self._prepare_dispatch(r.pre_count)
@@ -78,6 +85,8 @@ class SimpleDensifier(Densifier):
         grad_thresh: float = 0.0002,
         scale_thresh: float | None = None,
         prune_big_scale: float | None = None,
+        scene_extent: float = 0.0,
+        scene_center=(0.0, 0.0, 0.0),
         allow_scale_prune: bool = True,
         carry_eta: bool = False,
         min_blend_weight: float = 0.0,
@@ -88,6 +97,8 @@ class SimpleDensifier(Densifier):
                 grad_thresh=grad_thresh,
                 scale_thresh=scale_thresh,
                 prune_big_scale=prune_big_scale,
+                scene_extent=scene_extent,
+                scene_center=scene_center,
                 allow_scale_prune=allow_scale_prune,
                 carry_eta=carry_eta,
                 min_blend_weight=min_blend_weight,

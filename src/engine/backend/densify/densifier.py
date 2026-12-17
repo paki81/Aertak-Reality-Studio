@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import math
+
 import slangpy as spy
 
 from engine.backend.compute.algorithms import PrefixScan
@@ -21,6 +23,7 @@ from engine.backend.memory.buffers import (
 
 _DISPATCH = "densify/densify_dispatch.slang"
 _COMPACT = "densify/scatter_compact.slang"
+EVERYWHERE = 1e30
 
 
 class Densifier(ComputePass):
@@ -64,6 +67,14 @@ class Densifier(ComputePass):
         self._width = width
         self._height = height
         self._capacity = capacity
+        self.focus_on()
+
+    def focus_on(self, center=(0.0, 0.0, 0.0), half=(EVERYWHERE,) * 3, yaw_deg: float = 0.0) -> None:
+        """Only let splats in this box, turned about z, split or clone. The others still train."""
+        turn = math.radians(yaw_deg)
+        self._focus = dict(focus_center=spy.float3(*(float(v) for v in center)),
+                           focus_half=spy.float3(*(float(v) for v in half)),
+                           focus_turn=spy.float2(math.cos(turn), math.sin(turn)))
 
     def compact_mask(self, mask) -> None:
         """Compact a host-selected survivor mask after the last growth tick."""

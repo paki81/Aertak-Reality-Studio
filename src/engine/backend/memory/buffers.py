@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -57,18 +58,15 @@ def _make_labeled_tensor(device, dtype, shape, label, usage):
 
     Metal and Vulkan name a buffer only at creation, so this builds the labeled storage
     first and views it as a tensor, falling back to an unlabeled tensor if slangpy's
-    internals change. The probe tensor resolves the dtype and its strides; it is freed
-    as soon as the labeled one exists.
+    internals change. The probe only resolves the dtype, so it has one element: the GPU
+    frees a dropped buffer later, and full-size probes would double the memory in use.
     """
     try:
-        probe = spy.Tensor.empty(device, shape=shape, dtype=dtype, usage=usage)
+        element = spy.Tensor.empty(device, shape=(1,), dtype=dtype, usage=usage).dtype
         buffer = device.create_buffer(
-            size=probe.storage.size, usage=usage,
+            size=math.prod(shape) * int(element.buffer_layout.reflection.stride), usage=usage,
             memory_type=spy.MemoryType.device_local, label=label)
-        tensor = spy.Tensor(storage=buffer, dtype=probe.dtype,
-                            shape=probe.shape, strides=probe.strides)
-        del probe
-        return tensor
+        return spy.Tensor(storage=buffer, dtype=element, shape=tuple(shape))
     except Exception:
         return spy.Tensor.empty(device, shape=shape, dtype=dtype, usage=usage)
 

@@ -14,7 +14,7 @@ from _gpu_testkit import get_gpu_device
 from _pipeline_testkit import TestPipeline
 
 from engine.backend.densify.structure_tensor import StructureTensor
-from engine.backend.memory import budget
+from engine.backend.memory import budget, buffers
 from engine.backend.platform import linux as linux_platform
 from engine.backend.platform import query_video_memory as platform_query_video_memory
 from engine.backend.platform.dxgi import query_video_memory
@@ -118,6 +118,34 @@ def test_allocated_bytes_cover_the_planned_allocation(gpu_device) -> None:
                                       width=16, height=16, sh_degree=0,
                                       max_sort_pairs=pipeline.max_sort_pairs)
     assert sum(owned.values()) >= planned
+
+
+def test_labeled_tensor_matches_a_plain_one(gpu_device) -> None:
+    gaussian = _three_splats(gpu_device).buffers.primitive.values.dtype
+    usage = spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access
+    for dtype in ("uint", "float", "int64_t", "uint2", "float4", gaussian):
+        plain = spy.Tensor.empty(gpu_device, shape=(7,), dtype=dtype, usage=usage)
+        labeled = buffers._make_labeled_tensor(gpu_device, dtype, (7,), "labeled", usage)
+        assert labeled.storage.desc.label == "labeled"    # not the unlabeled fallback
+        assert labeled.storage.size == plain.storage.size
+        assert labeled.dtype.full_name == plain.dtype.full_name
+        assert tuple(labeled.shape) == tuple(plain.shape)
+        assert tuple(labeled.strides) == tuple(plain.strides)
+
+
+def test_buffers_take_their_size_once(gpu_device) -> None:
+    """A full-size temporary beside each buffer ran 8 GB cards out of memory (issue 15)."""
+    name = gpu_device.info.adapter_name
+    gpu_device.wait_for_idle()
+    before = platform_query_video_memory(name)
+    if before is None:
+        pytest.skip(f"no memory probe for {name!r}")
+    size = 64 * 1024 ** 2
+    usage = spy.BufferUsage.shader_resource | spy.BufferUsage.unordered_access
+    kept = [buffers._make_labeled_tensor(gpu_device, "uint", (size // 4,), f"big_{i}", usage)
+            for i in range(4)]
+    grown = platform_query_video_memory(name)[1] - before[1]
+    assert grown < 1.5 * len(kept) * size
 
 
 def test_streamed_target_matches_resident_texture(gpu_device) -> None:

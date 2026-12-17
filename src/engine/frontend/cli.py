@@ -130,9 +130,10 @@ def build_parser() -> argparse.ArgumentParser:
                          "splat down to the reset value, so a floor above it prunes the "
                          "entire scene the instant reset fires. 3DGS: prune 0.005 < reset 0.01.")
     parser.add_argument("--t-big-scale", type=float, default=0.1)
-    parser.add_argument("--prune-scale3d", type=float, default=1.0,
-                    help="prune splats whose max 3D scale exceeds this * scene_extent "
-                         "(gsplat prune_scale3d). Only active after the first opacity reset.")
+    parser.add_argument("--prune-scale3d", type=float, default=0.1,
+                    help="prune splats whose max 3D scale exceeds this * scene_extent: giant ones hang as haze "
+                         "around the model. Beyond scene_extent from the cameras the limit grows with the square "
+                         "of the distance, for soft backgrounds. Only active after the first opacity reset.")
     _shared(parser, "prune_blend_weight")
     _shared(parser, "prune_blend_from")
     _shared(parser, "reset_every")
@@ -144,6 +145,10 @@ def build_parser() -> argparse.ArgumentParser:
     _shared(parser, "max_anisotropy")
     parser.add_argument("--w-alpha", type=float, default=LossConfig.alpha_weight,
                     help="alpha loss weight; set > 0 for RGBA targets (e.g. 1.0)")
+    parser.add_argument("--w-solid", type=float, default=0.1,
+                    help="weight that makes what the photos show solid, so that black surfaces do not become "
+                         "holes, strongest where they are dark; the sky and masked pixels are left out, "
+                         "and --w-alpha > 0 replaces it. 0 = off")
     parser.add_argument("--sky-model", default="", metavar="FILE",
                         help="SkyWater-Seg ONNX file: keep the photos' sky empty instead of learning it")
     _shared(parser, "lambda_ssim")

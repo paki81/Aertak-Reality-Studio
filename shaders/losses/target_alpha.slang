@@ -11,3 +11,14 @@ float4 unlearnedGrad(float target_a, float rendered_a)
     bool sky = target_a > 0.25;
     return float4(0.0, 0.0, 0.0, sky && rendered_a > 0.0 ? SKY_WEIGHT : 0.0);
 }
+
+// d/da of weight * (1 - a)^2 / 2: what a photo shows is solid. Splats are drawn over black, so by its
+// colour alone a black surface is as good as a hole. The brighter the photo, the more its colour asks for
+// opacity itself, and the less is added: the pull reaches every splat on the ray, haze in the air too.
+static const float SOLID_BRIGHT = 0.1;   // the part of the weight that bright pixels keep
+
+float solidGrad(float rendered_a, float3 photo, float weight)
+{
+    float dark = 1.0 - saturate(max(photo.r, max(photo.g, photo.b)));
+    return weight * max(SOLID_BRIGHT, dark * dark * dark) * (rendered_a - 1.0);
+}

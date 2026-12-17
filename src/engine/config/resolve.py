@@ -160,10 +160,10 @@ def _loss_and_lrs(args: argparse.Namespace,
               f"lambda_ssim={args.lambda_ssim}, scale_lr=0.01, rot_lr=0.002, "
               f"opacity_lr=0.05, sh0_lr=0.0025")
         return (LossConfig(alpha_weight=args.w_alpha, ssim_weight=args.lambda_ssim,
-                           l2_weight=args.sad_lambda_l2),
+                           l2_weight=args.sad_lambda_l2, solid_weight=args.w_solid),
                 AdamLRs(scale=0.01, rot=0.002, opacity=0.05, color=0.0025))
     return (LossConfig(alpha_weight=args.w_alpha, ssim_weight=args.lambda_ssim,
-                       l2_weight=args.lambda_l2),
+                       l2_weight=args.lambda_l2, solid_weight=args.w_solid),
             AdamLRs())
 
 

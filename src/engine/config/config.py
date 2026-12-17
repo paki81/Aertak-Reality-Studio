@@ -57,6 +57,8 @@ class LossConfig:
     alpha_weight: float = 0.0
     ssim_weight: float = 0.2
     l2_weight: float = 0.0
+    # Pulls what the photos show to full opacity, whatever its colour; not used with alpha_weight.
+    solid_weight: float = 0.0
 
 
 @dataclass(frozen=True)

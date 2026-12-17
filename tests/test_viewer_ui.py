@@ -555,10 +555,14 @@ def test_query_dpi_stays_at_base_when_the_retina_framebuffer_is_off(monkeypatch)
     import engine.frontend.viewer.ui.scale as scale_module
     monkeypatch.setattr(scale_module.sys, "platform", "darwin")
     monkeypatch.setattr(scale_module, "_retina_framebuffer_disabled", False)
-    calls = []
-    import slangpy as _spy  # noqa: F401 - only to confirm the module path exists
     monkeypatch.setattr("slangpy.platform.display_scale_factor", lambda: 2.0)
     assert scale_module.query_dpi() == 2.0 * scale_module.BASE_DPI
     monkeypatch.setattr(scale_module, "_retina_framebuffer_disabled", True)
     assert scale_module.query_dpi() == scale_module.BASE_DPI
 
+
+
+def test_viewer_fallback_import_is_available():
+    """The no-PyObjC fallback in the viewer imports disable_retina_framebuffer:
+    if the function goes missing the viewer crashes instead of drawing at 1x."""
+    from engine.backend.platform.macos import disable_retina_framebuffer  # noqa: F401

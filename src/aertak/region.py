@@ -249,16 +249,51 @@ def of_item(project, alignment: dict) -> Region | None:
 
 class TrainingRegion:
     """What the trainer needs to keep to a region: which points to start from, and which pixels of
-    each photo to learn from."""
+    each photo to learn from.
+
+    Around and behind what is in the region, those pixels still show what is outside it. Without splats
+    of its own there, training paints it onto splats in the air inside (VastGaussian, arXiv 2402.17427,
+    found the same between its tiles). So it also starts from the outside points those pixels can show.
+    They train but do not multiply, so that the detail goes inside, and are left out of the finished model."""
 
     def __init__(self, region: Region) -> None:
         self.region = region
+
+    @property
+    def box(self) -> tuple:
+        return self.region.center, self.region.half, self.region.yaw_deg
 
     def contains(self, points) -> np.ndarray:
         return self.region.contains(points)
 
     def pixels(self, camera) -> np.ndarray | None:
         return self.region.pixels(camera)
+
+    def shown(self, points, cameras: list) -> np.ndarray:
+        """Which points, wherever they are, project onto pixels that are learned from in some photo."""
+        points = np.asarray(points, np.float32)
+        x, y, z = points.T.copy()
+
+        def one(camera) -> np.ndarray:
+            view, proj = (np.asarray(m, np.float32) for m in (camera.view_matrix, camera.proj_matrix))
+            width, height = (int(v) for v in camera.image_size)
+            # Not as a matrix product: OpenBLAS crashes when many threads call it at once.
+            a, b, c = (x * r[0] + y * r[1] + z * r[2] + r[3] for r in view[:3])
+            with np.errstate(divide="ignore", invalid="ignore"):
+                u = ((a / c * proj[0, 0] + proj[0, 2]) + 1.0) * 0.5 * width
+                v = ((b / c * proj[1, 1] + proj[1, 2]) + 1.0) * 0.5 * height
+                at = np.flatnonzero((c > 0) & (u >= 0) & (u < width) & (v >= 0) & (v < height))
+            mask = self.region.pixels(camera)
+            if mask is not None:
+                at = at[mask[v[at].astype(np.int32), u[at].astype(np.int32)]]
+            return at
+
+        out = np.zeros(len(points), bool)
+        if len(points):
+            from engine.data.parallel import map_ordered
+            for at in map_ordered(one, cameras):
+                out[at] = True
+        return out
 
     def photos(self, images: list) -> list:
         """The photos that see the region."""

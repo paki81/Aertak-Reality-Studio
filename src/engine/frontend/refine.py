@@ -131,6 +131,7 @@ def refine_overrides(opts: RefineOptions, *, current_splats: int, downsample: in
         "stereo_init": False,
         "max_splats": budget,
         "reset_every": 0,
+        "prune_scale3d": 1.0,  # Nothing grows back outside the box.
         "extinction_hardness_warmup": -1,
         "sh_band_interval": 1,
         "stbn_warmup_iters": 0,
@@ -162,6 +163,21 @@ def overridden(args, overrides: dict) -> Iterator[dict]:
                     delattr(args, k)
             else:
                 setattr(args, k, v)
+
+
+def with_points(model: dict, points: dict) -> dict:
+    """A trained model with fresh splats added at ``points`` (an alignment's initial points)."""
+    n, more = len(model["means"]), len(points["means"])
+    opacity = np.clip(np.asarray(points["opacities"], np.float64), 1e-6, 1.0 - 1e-6)
+    extra = {**points, "opacity_logits": np.log(opacity / (1.0 - opacity))}
+    out = {}
+    for key, value in model.items():
+        if isinstance(value, np.ndarray) and value.ndim >= 1 and len(value) == n:
+            # What a point does not have starts at 0: view-dependent colour, and the mip footprint until it is measured.
+            new = extra.get(key, np.zeros((more, *value.shape[1:])))
+            value = np.concatenate([value, np.asarray(new, value.dtype)])
+        out[key] = value
+    return out
 
 
 CHUNK_MODES = ("auto", "off")

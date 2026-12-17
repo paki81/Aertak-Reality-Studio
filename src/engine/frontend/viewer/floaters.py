@@ -8,6 +8,7 @@ import numpy as np
 from engine.backend.export import floater_mask
 
 HAZE_ANGLE = 0.12
+HAZE_OPACITY = 0.5  # A large splat more solid than this is a plain surface, not haze.
 MIN_CLUSTER = 200
 GRID = 400
 
@@ -16,8 +17,9 @@ def visible_mask(data: dict, eyes: np.ndarray | None = None,
                  forwards: np.ndarray | None = None) -> np.ndarray:
     """True for the splats to show. Hides the invisible and the isolated ones
     (:func:`floater_mask`) and small clusters detached from everything else; with the training
-    cameras also the haze (splats covering a large part of the view of their nearest camera) and,
-    for photos taken from above, what lies far below the ground or over the cameras."""
+    cameras also the haze (see-through splats covering a large part of the view of their nearest
+    camera) and, for photos taken from above, what hangs far below the ground or over the cameras
+    without touching the rest."""
     means = np.asarray(data["means"], dtype=np.float32)
     if len(means) < 1000:
         return np.ones(len(means), bool)
@@ -29,10 +31,11 @@ def visible_mask(data: dict, eyes: np.ndarray | None = None,
         index = np.flatnonzero(keep)
         dist, _ = cKDTree(eyes).query(means[index], workers=-1)
         size = np.exp(np.asarray(data["log_scales"]).reshape(-1, 3).max(axis=1)[index])
-        keep[index[size > HAZE_ANGLE * dist]] = False
+        keep[index[(size > HAZE_ANGLE * dist) & (op[index] < HAZE_OPACITY)]] = False
         if _from_above(forwards):
-            keep &= ~_underground(means, keep, eyes)
-            keep &= means[:, 2] < eyes[:, 2].max()
+            stray = _underground(means, keep, eyes) | (keep & (means[:, 2] >= eyes[:, 2].max()))
+            if stray.any():
+                keep &= ~(stray & ~_supported(means, keep, eyes))
     keep &= ~_detached(means, keep)
     return keep
 
@@ -41,6 +44,35 @@ def _from_above(forwards) -> bool:
     if forwards is None or not len(forwards):
         return False
     return float(np.mean(np.asarray(forwards, dtype=np.float64), axis=0)[2]) < -0.6
+
+
+def _supported(means: np.ndarray, keep: np.ndarray, eyes: np.ndarray) -> np.ndarray:
+    """Splats in a connected body of at least :data:`MIN_CLUSTER`. The ground under a tree, a roof or a
+    cable lies far below most splats of its column, but it goes on beside it: only strays hang alone."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    out = np.zeros(len(means), bool)
+    index = np.flatnonzero(keep)
+    pts = means[index].astype(np.float64)
+    height = float(np.median(eyes[:, 2]) - np.median(pts[:, 2]))
+    if height <= 0:
+        out[index] = True
+        return out
+    # 21 bits for each axis: what lies further out than that shares the last voxel.
+    vox = np.clip(np.floor((pts - np.median(pts, axis=0)) / (height / 16.0)), -(1 << 20) + 2, (1 << 20) - 2)
+    step = np.array([1 << 42, 1 << 21, 1], dtype=np.int64)
+    used, voxel, counts = np.unique((vox.astype(np.int64) + (1 << 20)) @ step, return_inverse=True, return_counts=True)
+    links = []
+    for offset in np.ndindex(3, 3, 3):
+        move = int((np.array(offset) - 1) @ step)
+        if move > 0:  # Half of the 26 neighbours: the other half finds the same pairs.
+            at = np.minimum(np.searchsorted(used, used + move), len(used) - 1)
+            found = np.flatnonzero(used[at] == used + move)
+            links.append(np.stack([found, at[found]]))
+    a, b = np.concatenate(links, axis=1)
+    _, body = connected_components(coo_matrix((np.ones(len(a), bool), (a, b)), (len(used), len(used))), directed=False)
+    out[index] = np.bincount(body, weights=counts)[body][voxel.reshape(-1)] >= MIN_CLUSTER
+    return out
 
 
 def _underground(means: np.ndarray, keep: np.ndarray, eyes: np.ndarray) -> np.ndarray:

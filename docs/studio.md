@@ -104,6 +104,9 @@ starts. **Automatic** makes it anew, with the percentage set now. **Hide everyth
 A smaller region needs no training: make the orthophoto and the surface model again. A larger one needs a
 new model, as nothing was trained out there.
 
+Photos also show what is behind the region. Training and refining model that roughly too, and leave it out of the
+result: without it, splats in the region would imitate the walls behind a person, for example.
+
 ## Command line
 
 ```

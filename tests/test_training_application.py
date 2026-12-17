@@ -211,7 +211,7 @@ def test_pipeline_factory_separates_configuration_ownership(monkeypatch) -> None
         "--max-splats", "123", "--z-near-cull", "0.25",
         "--no-cluster-cull", "--mip-splatting", "--mip-kernel-size", "0.1",
         "--sh-degree", "0", "--sh-band-interval", "1000", "--extinction-hardness", "2",
-        "--w-alpha", "0.4", "--opacity-reg", "0.03", "--scale-reg", "0.07",
+        "--w-alpha", "0.4", "--w-solid", "0.2", "--opacity-reg", "0.03", "--scale-reg", "0.07",
         "--densify-mode", "structure_aware", "--sad-lambda-l2", "1.5",
     )
     scene = Namespace(width=64, height=32, train_indices=[0, 1])
@@ -229,7 +229,7 @@ def test_pipeline_factory_separates_configuration_ownership(monkeypatch) -> None
     )
     assert captured["densify_mode"] == DensificationMode.STRUCTURE_AWARE
     assert captured["loss_config"] == LossConfig(
-        alpha_weight=0.4, ssim_weight=0.3, l2_weight=1.5)
+        alpha_weight=0.4, ssim_weight=0.3, l2_weight=1.5, solid_weight=0.2)
     assert captured["regularization_config"] == RegularizationConfig(
         opacity_weight=0.03, scale_weight=0.07)
     assert captured["appearance_config"] == AppearanceConfig(

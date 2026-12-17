@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aertak-reality-studio"
-version = "0.2.17"
+version = "0.2.18"
 description = "Aertak Reality Studio: drone photos to aligned cameras, Gaussian splat models, orthophotos and surface models, on any Vulkan or D3D12 GPU"
 readme = "README.md"
 requires-python = ">=3.10"

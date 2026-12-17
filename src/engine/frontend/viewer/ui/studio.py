@@ -18,6 +18,7 @@ import time
 from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -74,6 +75,10 @@ BACKGROUNDS: tuple[tuple[str, tuple[float, float, float], tuple[float, float, fl
     ("Mid gray", (0.42, 0.42, 0.43), (0.36, 0.36, 0.37), 0.25),
     ("White", (1.0, 1.0, 1.0), (1.0, 1.0, 1.0), 0.0),
 )
+# 360-degree pictures in ../skies; a project keeps the name, so these can be added to.
+SKIES = {"partly_cloudy": "Partly cloudy sky", "clear": "Clear sky", "overcast": "Overcast sky",
+         "sunset": "Sunset sky", "night": "Night sky"}
+
 CHROME = (0.086, 0.090, 0.102)
 LEAST_SHOWN, MOST_SHOWN = 100_000, 10_000_000  # splats, on the slider under the statistics
 
@@ -90,6 +95,8 @@ class ViewportSettings:
     target_fps: int = 60
     training_fps: int = 30
     background: int = 0
+    sky: str = ""  # One of SKIES, or the path of a 360-degree image; "" shows the background above.
+    sky_turn: float = 0.0
     show_stats: bool = True
     show_gizmo: bool = True
     show_hints: bool = True
@@ -119,6 +126,7 @@ class UiCommands:
 
     quit: Callable[[], None] = lambda: None
     save_frame: Callable[[], None] = lambda: None
+    choose_sky: Callable[[], None] = lambda: None
     level_horizon: Callable[[], None] = lambda: None
     frame_scene: Callable[[], None] = lambda: None
     focus_center: Callable[[], None] = lambda: None
@@ -669,6 +677,35 @@ class StudioUI:
         return opened
 
 
+    def _background_combo(self) -> None:
+        """Plain backgrounds, the skies, and an image of one's own."""
+        from imgui_bundle import imgui
+        s = self.settings
+        own = s.sky if s.sky and s.sky not in SKIES else ""
+        shown = Path(own).name if own else SKIES.get(s.sky) or BACKGROUNDS[min(s.background, len(BACKGROUNDS) - 1)][0]
+        if imgui.begin_combo("##background", shown):
+            for i, (name, *_rest) in enumerate(BACKGROUNDS):
+                if imgui.selectable(name, not s.sky and s.background == i)[0]:
+                    s.background, s.sky = i, ""
+            imgui.separator()
+            for key, name in SKIES.items():
+                if imgui.selectable(name, s.sky == key)[0]:
+                    s.sky = key
+            imgui.separator()
+            if own:
+                imgui.selectable(f"{shown}##own", True)
+            if imgui.selectable("Choose 360\u00b0 image...", False)[0]:
+                self._commands.choose_sky()
+            imgui.end_combo()
+
+    def _sky_turn_slider(self) -> None:
+        from imgui_bundle import imgui
+        s = self.settings
+        changed, turn = imgui.slider_float("##skyturn", s.sky_turn, 0.0, 360.0, "%.0f\u00b0",
+                                           imgui.SliderFlags_.always_clamp.value)
+        if changed:
+            s.sky_turn = float(turn)
+
     def _menu_bar(self, view: View, info: FrameInfo) -> float:
         from imgui_bundle import imgui
 
@@ -719,8 +756,15 @@ class StudioUI:
                 imgui.separator()
                 if imgui.begin_menu("Background"):
                     for i, (name, *_rest) in enumerate(BACKGROUNDS):
-                        if imgui.menu_item_simple(name, None, s.background == i):
-                            s.background = i
+                        if imgui.menu_item_simple(name, None, not s.sky and s.background == i):
+                            s.background, s.sky = i, ""
+                    imgui.separator()
+                    for key, name in SKIES.items():
+                        if imgui.menu_item_simple(name, None, s.sky == key):
+                            s.sky = key
+                    imgui.separator()
+                    if imgui.menu_item_simple("Choose 360\u00b0 image..."):
+                        self._commands.choose_sky()
                     imgui.end_menu()
                 if imgui.menu_item_simple("Adaptive resolution", None, s.adaptive):
                     s.adaptive = not s.adaptive
@@ -1332,9 +1376,10 @@ class StudioUI:
             imgui.set_tooltip("Viewport frame-rate cap while navigating during training "
                               "(higher is smoother, but steals GPU time from the optimizer).")
         row("Background")
-        changed, idx = imgui.combo("##bg", s.background, [b[0] for b in BACKGROUNDS])
-        if changed:
-            s.background = int(idx)
+        self._background_combo()
+        if s.sky:
+            row("Turn the sky")
+            self._sky_turn_slider()
 
         imgui.separator_text("Overlays")
         for label, attr in (("Statistics", "show_stats"), ("Axis gizmo", "show_gizmo"),
@@ -1505,7 +1550,7 @@ class StudioUI:
         if s.show_stats and info.has_data:
             y += self._stats_chip(draw, info, vp.x + pad, y) + 6 * sc
             if self._stats_open:
-                y += self._splats_shown(vp.x + pad, y) + 6 * sc
+                y += self._view_options(vp.x + pad, y) + 6 * sc
         if info.has_data:
             self._camera_chip(draw, vp.x + pad, y)
         if s.show_gizmo and info.has_data:
@@ -1562,7 +1607,7 @@ class StudioUI:
                 over = imgui.is_item_hovered()
             if over:
                 imgui.set_mouse_cursor(imgui.MouseCursor_.hand.value)
-                imgui.set_tooltip("Click to choose how many splats are drawn")
+                imgui.set_tooltip("Click to choose how many splats are drawn, and the background")
         return h
 
     @contextmanager
@@ -1584,12 +1629,13 @@ class StudioUI:
             imgui.end()
             imgui.pop_style_var(3)
 
-    def _splats_shown(self, x: float, y: float) -> float:
-        """The slider under the statistics: at most so many splats in view, the most visible first."""
+    def _view_options(self, x: float, y: float) -> float:
+        """Under the statistics: at most so many splats in view, the most visible first, and the background."""
         from imgui_bundle import imgui
         ws, sc = self.scene_tools.ws, self.scale
-        h = imgui.get_frame_height() + imgui.get_text_line_height_with_spacing() + 18 * sc
-        with self._floating("##splats_shown", x, y, 250 * sc, h, background=0.85, pad=8 * sc):
+        rows = 3 if self.settings.sky else 2
+        h = rows * (imgui.get_frame_height_with_spacing() + imgui.get_text_line_height_with_spacing()) + 14 * sc
+        with self._floating("##view_options", x, y, 250 * sc, h, background=0.85, pad=8 * sc):
             self._dim("Splats drawn, at most (fewer: faster)", wrap=False)
             imgui.set_next_item_width(-1)
             cap = min(max(ws.view_cap or MOST_SHOWN, LEAST_SHOWN), MOST_SHOWN)
@@ -1598,6 +1644,13 @@ class StudioUI:
             if changed:
                 ws.view_cap = max(LEAST_SHOWN, round(cap / LEAST_SHOWN) * LEAST_SHOWN)
                 self._commands.invalidate()
+            self._dim("Background", wrap=False)
+            imgui.set_next_item_width(-1)
+            self._background_combo()
+            if self.settings.sky:
+                self._dim("Turn the sky", wrap=False)
+                imgui.set_next_item_width(-1)
+                self._sky_turn_slider()
         return h
 
     def _camera_chip(self, draw, x: float, y: float) -> None:
@@ -1786,6 +1839,13 @@ class StudioUI:
             imgui.pop_style_var(2)
 
 
+def sky_source(settings: ViewportSettings) -> str | None:
+    """The 360-degree picture to show behind the model; None for a plain background."""
+    if settings.sky in SKIES:
+        return str(Path(__file__).parents[1] / "skies" / f"{settings.sky}.jpg")
+    return settings.sky or None
+
+
 def background_colors(index: int) -> tuple[tuple[float, float, float], tuple[float, float, float], float]:
     _, top, bottom, vignette = BACKGROUNDS[max(0, min(len(BACKGROUNDS) - 1, int(index)))]
     return top, bottom, vignette
@@ -1793,6 +1853,7 @@ def background_colors(index: int) -> tuple[tuple[float, float, float], tuple[flo
 
 __all__ = [
     "BACKGROUNDS",
+    "SKIES",
     "CHROME",
     "FrameInfo",
     "StudioUI",
@@ -1800,4 +1861,5 @@ __all__ = [
     "ViewportSettings",
     "available",
     "background_colors",
+    "sky_source",
 ]

@@ -39,6 +39,7 @@ class DensificationController:
         densify_cfg,
         structure_cfg,
         extent: float,
+        center,
         image_width: int,
         image_height: int,
         morton_world_min,
@@ -52,6 +53,7 @@ class DensificationController:
         self._densify_cfg = densify_cfg
         self._structure_cfg = structure_cfg
         self._extent = extent
+        self._center = center
         self._image_width = image_width
         self._image_height = image_height
         self._morton_world_min = morton_world_min
@@ -93,6 +95,8 @@ class DensificationController:
                 grad_thresh=args.grad_thresh,
                 scale_thresh=extent * args.grow_scale3d,
                 prune_big_scale=extent * args.prune_scale3d,
+                scene_extent=extent,
+                scene_center=self._center,
                 allow_scale_prune=allow_scale_prune,
                 carry_eta=True,
                 min_blend_weight=min_blend_weight,
@@ -104,6 +108,8 @@ class DensificationController:
                 grad_thresh=args.grad_thresh,
                 scale_thresh=extent * args.grow_scale3d,
                 prune_big_scale=extent * args.prune_scale3d,
+                scene_extent=extent,
+                scene_center=self._center,
                 allow_scale_prune=allow_scale_prune,
                 min_blend_weight=min_blend_weight,
             )

@@ -20,6 +20,7 @@ void computeLossGrad(
     uniform uint stbn_tile_pixels,
     uniform uint2 frame_dim,
     uniform float w_alpha,
+    uniform float w_solid,
     uniform float lambda_l2)
 {
     uint2 p = dtid.xy;
@@ -57,6 +58,8 @@ void computeLossGrad(
         float A_target = target.a;
         grad_alpha = w_alpha * sign(A_rendered - A_target);
     }
+    else
+        grad_alpha = solidGrad(rendered.a, target.rgb, w_solid);
 
     dL_dC[p] = float4(grad_rgb * stbn_scale, grad_alpha * stbn_scale);
 }
