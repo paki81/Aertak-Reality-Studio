@@ -18,20 +18,22 @@ index 64a1d6c..4a3000a 100644
          getCapabilities(),
          std::array{slang::PreprocessorMacroDesc{"__METAL__", "1"}}
 diff --git a/src/metal/metal-shader-program.cpp b/src/metal/metal-shader-program.cpp
-index d9451ee..6f3028f 100644
+index d9451ee..0a00d96 100644
 --- a/src/metal/metal-shader-program.cpp
 +++ b/src/metal/metal-shader-program.cpp
-@@ -3,6 +3,9 @@
+@@ -3,6 +3,11 @@
  #include "metal-shader-object-layout.h"
  #include "metal-utils.h"
  
 +#include <cstring>
 +#include <string_view>
 +
++#include <Foundation/NSProcessInfo.hpp>
++
  namespace rhi::metal {
  
  ShaderProgramImpl::ShaderProgramImpl(Device* device, const ShaderProgramDesc& desc)
-@@ -21,17 +24,55 @@ Result ShaderProgramImpl::createShaderModule(const ShaderModuleDesc& desc, ComPt
+@@ -21,17 +26,53 @@ Result ShaderProgramImpl::createShaderModule(const ShaderModuleDesc& desc, ComPt
      module.entryPointName = desc.entryPointName;
      module.code = kernelCode;
  
@@ -75,19 +77,17 @@ index d9451ee..6f3028f 100644
 +        // deployment target (macOS 14 for a portable python, i.e. metal3.1), while slang emits
 +        // syntax for its newest metallib capability (metal4.0, e.g. the
 +        // [[required_threads_per_threadgroup]] attribute). metal-cpp predates metal4.0, so the
-+        // value is spelled out: MTLLanguageVersion is (major << 16) | minor. Where the system
-+        // compiler predates metal4.0 the compile errors out, and the retry with no explicit
-+        // version uses the newest the system has — the same fallback the offline xcrun path
-+        // gets from slang's default. Sources without metal4.0 syntax compile either way.
-+        constexpr NS::UInteger metal4_0 = (4 << 16) | 0;
-+        options->setLanguageVersion(MTL::LanguageVersion(metal4_0));
-+        module.library = NS::TransferPtr(device->m_device->newLibrary(source.get(), options.get(), &error));
-+        if (!module.library)
++        // value is spelled out: MTLLanguageVersion is (major << 16) | minor. metal4.0 exists
++        // from macOS 26; the version is chosen from the operating system rather than by
++        // retrying, because a retry would discard the first compiler error and a genuinely
++        // broken shader would then report the wrong one. On older systems the default is the
++        // newest the compiler has — what slang's offline path gets as well.
++        if (NS::ProcessInfo::processInfo()->operatingSystemVersion().majorVersion >= 26)
 +        {
-+            error = nullptr;
-+            options->setLanguageVersion(MTL::LanguageVersion(0));
-+            module.library = NS::TransferPtr(device->m_device->newLibrary(source.get(), options.get(), &error));
++            constexpr NS::UInteger metal4_0 = (4 << 16) | 0;
++            options->setLanguageVersion(MTL::LanguageVersion(metal4_0));
 +        }
++        module.library = NS::TransferPtr(device->m_device->newLibrary(source.get(), options.get(), &error));
 +    }
      if (!module.library)
      {

@@ -18,7 +18,7 @@ concurrency:
 
 env:
   SLANGPY_COMMIT: 6fdae0319dfefcc3b021e09cfb597872dd876e64
-  SLANGPY_VERSION: 0.44.0.dev0+aertak.1
+  SLANGPY_VERSION: 0.44.0.dev0+aertak.3
 
 jobs:
   wheel:
@@ -50,7 +50,7 @@ jobs:
           git apply -v ../aertak/patches/slangpy-metal-imgui-fixes.patch
           git apply -v ../aertak/patches/slangpy-metal-runtime-compile.patch
           cd external/slang-rhi
-          git apply -v ../../aertak/patches/slang-rhi-metal-runtime-compile.patch
+          git apply -v ../../../aertak/patches/slang-rhi-metal-runtime-compile.patch
 
       - name: Build
         working-directory: slangpy
