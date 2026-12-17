@@ -210,7 +210,7 @@ def _crop(data: dict, region) -> dict:
 def tiles_of(result: dict):
     from engine.survey import tiles as T
     return [T.Tile.from_json(t) for t in result.get("tiles") or []] or [
-        T.Tile((-T.INF, -T.INF), (T.INF, T.INF), result["registered"], result["registered"],
+        T.Tile((-T.INF, -T.INF), (T.INF, T.INF), *(2 * [result.get("pictures", result["registered"])]),
                result.get("points", 0), result["scene"])]
 
 
@@ -220,7 +220,7 @@ def _tiles(job: Job, result: dict, trainer: Trainer) -> tuple[list, dict]:
     quality wants fits its memory."""
     from engine.survey import tiles as T
     had = tiles_of(result), result.get("tiling") or {}
-    memory, count = trainer.memory(), int(result["registered"])
+    memory, count = trainer.memory(), int(result.get("tile_load", result["registered"]))
     small = memory is not None and memory[0] <= SMALL_GPU and count >= 2 * T.LEAST_PHOTOS
     if not small and (count <= T.TILE_PHOTOS or had[1].get("by") == T.BY):
         return had
@@ -348,6 +348,7 @@ def refine(job: Job) -> None:
     from engine.survey import colmap_io as io
     from engine.survey import sharp
     from engine.survey import tiles as T
+    from aertak import config
     from engine.survey.engine import folders_of
     out = job.folder("alignment")
     result = json.loads((out / "survey.json").read_text(encoding="utf-8"))
@@ -364,7 +365,7 @@ def refine(job: Job) -> None:
         if job.stop.is_set():
             raise Stopped("stopped")
 
-    photos = sharp.SharpPhotos(out, size, folders, preparing)
+    photos = sharp.SharpPhotos(out, size, folders, preparing, config.gpu_api())
     try:
         photos.prepare()
     except RuntimeError:

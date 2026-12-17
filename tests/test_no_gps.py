@@ -143,7 +143,8 @@ def _scene(n_photos, n_points, seed=0, groups=1):
         kp.append(uv[seen])
         tracks.append(seen)
     sv = SimpleNamespace(names=[f"p{k}" for k in range(n_photos)], kp=kp, cameras=np.zeros(n_photos, int),
-                         params=np.array([[f, f, c, c, 0, 0, 0, 0]]))
+                         params=np.array([[f, f, c, c, 0, 0, 0, 0]]),
+                         bearings=lambda p: np.column_stack([(kp[p] - c) / f, np.ones(len(kp[p]))]))
     return sv, R, centres, np.concatenate(tracks)
 
 

@@ -44,7 +44,7 @@ def photo_cones(cameras, radius: float) -> tuple[np.ndarray, float]:
     turn = view[:, :3, :3]
     eyes = -np.einsum("nji,nj->ni", turn, view[:, :3, 3])
     gaps = np.linalg.norm(np.diff(eyes, axis=0), axis=1)
-    gaps = gaps[gaps > 1e-9]
+    gaps = gaps[gaps > 1e-5 * max(float(np.ptp(eyes, axis=0).max(initial=0.0)), 1e-4)]  # A panorama's faces: one eye.
     size = min(0.33 * float(np.median(gaps)) if len(gaps) else math.inf, 0.04 * max(radius, 1e-6))
     half = 1.0 / np.abs(np.stack([proj[:, 0, 0], proj[:, 1, 1]], 1))
     ahead = eyes + turn[:, 2] * size

@@ -332,8 +332,20 @@ def test_sh_active_band_adam_matches_full_width(gpu_device) -> None:
 
     rest_per_band = 3
     n_active = ((active_deg + 1) ** 2 - 1) * rest_per_band  # 9 floats
-    # Active head must match the full-width reference bit-for-bit.
-    np.testing.assert_array_equal(capped[:n_active], full[:n_active])
+    from engine.backend.compute.fixed_point import FIXED_POINT_FP32
+    if fixed_point_format(gpu_device) is FIXED_POINT_FP32:
+        # fp32 atomics sum in arbitrary hardware order, so the geometry and colour
+        # gradients differ slightly between any two runs and the parameters diverge
+        # from the first step on (two identical full-width runs differ by up to
+        # ~4.6e-5 abs / ~1.5e-3 rel here — 1-2 fp16 ulps after 40 steps). Bit-identity
+        # between the capped and the full-width run is then impossible in principle —
+        # it is a property of the exact integer fixed-point paths only. The tolerance
+        # carries a ~4x margin over the worst measured noise; a real cap bug moves the
+        # active head by orders of magnitude more.
+        np.testing.assert_allclose(capped[:n_active], full[:n_active], rtol=1e-2, atol=2e-4)
+    else:
+        # Active head must match the full-width reference bit-for-bit.
+        np.testing.assert_array_equal(capped[:n_active], full[:n_active])
     # Inactive higher bands must be untouched (exactly zero) in BOTH runs.
     assert np.all(capped[n_active:] == 0.0), "capped run moved an inactive band"
     assert np.all(full[n_active:] == 0.0), "full run moved an inactive band"

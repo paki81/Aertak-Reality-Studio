@@ -306,7 +306,7 @@ class WorkflowUI:
             if survey.engine.photo_count:
                 unusable = survey.engine.unusable
                 st._dim(f"{survey.engine.photo_count:,} photos"
-                        + (f", {unusable:,} without GPS left out" if unusable else ""))
+                        + (f", {unusable:,} could not be used" if unusable else ""))
         elif view.dataset_state == DatasetState.ERROR:
             st._colored(S.RED, f"{S.ICON.CIRCLE_XMARK}  Could not load {ds.name or 'the folder'}")
             if view.dataset_error:

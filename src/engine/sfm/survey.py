@@ -4,6 +4,9 @@
 surveys and the steps of one group, around any ``Adjuster`` (``engine.sfm.align``'s). It imports
 only numpy, scipy and OpenCV.
 
+A panorama is one photo: its keypoints are kept in pixels of their face (``faces``, see
+:mod:`engine.sfm.cube`), and its camera, known exactly, is never refined.
+
 A survey that fits is adjusted in one go, on a share of its feature tracks. A larger one (past
 ``chunk_photos`` photos) is first adjusted whole on as few tracks as fit, which fixes its shape
 and lenses, then in overlapping spatial chunks on many more tracks; every chunk is laid back
@@ -17,6 +20,8 @@ from types import SimpleNamespace
 from typing import Callable, Protocol
 
 import numpy as np
+
+from engine.sfm import cube
 
 OBS_PER_PHOTO = 1100
 MIN_OBS_PER_PHOTO = 150
@@ -64,13 +69,16 @@ class Survey:
         db = sqlite3.connect(f"file:{Path(job['database']).as_posix()}?mode=ro", uri=True)
         rows = {name: (i, c) for i, name, c in db.execute("select image_id, name, camera_id from images")}
         at = {rows[name][0]: k for k, name in enumerate(self.names)}
-        cams = {c: (w, h, np.frombuffer(p), prior) for c, w, h, p, prior in
-                db.execute("select camera_id, width, height, params, prior_focal_length from cameras")}
+        cams = {c: (w, h, np.frombuffer(p), prior, model == cube.CUBE) for c, w, h, p, prior, model in
+                db.execute("select camera_id, width, height, params, prior_focal_length, model from cameras")}
         cam_of = [rows[name][1] for name in self.names]
         ids = sorted(set(cam_of))
         self.cameras = np.array([ids.index(c) for c in cam_of])
         self.sizes = np.array([(cams[c][1], cams[c][0]) for c in cam_of])
         self.params = np.stack([cams[c][2] for c in ids])
+        self.cubes = np.array([cams[c][4] for c in ids], bool)
+        whole = self.cubes[self.cameras]
+        self.sizes[whole] = self.sizes[whole] // (cube.ROWS, cube.COLUMNS)  # Of a face, not of the sheet.
         self.kp = [np.zeros((0, 2))] * n
         for i, r, c, blob in db.execute("select image_id, rows, cols, data from keypoints"):
             if i in at and r:
@@ -84,6 +92,9 @@ class Survey:
                 i, j = at[a], at[b]
                 self.pairs.append((i, j, m) if i < j else (j, i, m[:, ::-1]))
         db.close()
+        self.faces: list[np.ndarray | None] = [None] * n
+        for k in np.flatnonzero(whole):
+            self.kp[k], self.faces[k] = cube.from_sheet(self.kp[k], int(self.sizes[k][0]))
         if not self.pairs:
             raise SystemExit("the photos share too few matches")
         self.pairs.sort(key=lambda p: p[:2])
@@ -93,6 +104,7 @@ class Survey:
         new = [np.cumsum(u) - 1 for u in used]
         self.pairs = [(i, j, np.stack([new[i][m[:, 0]], new[j][m[:, 1]]], 1)) for i, j, m in self.pairs]
         self.kp = [k[u] for k, u in zip(self.kp, used)]
+        self.faces = [None if f is None else f[u] for f, u in zip(self.faces, used)]
         self.focals = self._find_focals(np.array([bool(cams[c][3]) for c in ids]))
         self._tracks()
 
@@ -108,6 +120,14 @@ class Survey:
                 out.append((float(self.params[c, 0]), f))
                 self.params[c, :2] = f
         return out
+
+    def bearings(self, photo: int) -> np.ndarray:
+        """Directions (n, 3) of a photo's keypoints in its own frame, of no particular length."""
+        from engine.sfm.reference import full_params
+        f, c, _ = full_params("OPENCV", self.params[self.cameras[photo]][None, :8])
+        ahead = np.column_stack([(self.kp[photo] - c[0]) / f[0], np.ones(len(self.kp[photo]))])
+        face = self.faces[photo]
+        return ahead if face is None else np.einsum("nji,nj->ni", cube.ROTATIONS[face], ahead)
 
     def _tracks(self) -> None:
         from scipy.sparse import coo_matrix
@@ -166,7 +186,8 @@ class Survey:
         self.kept = np.concatenate([np.flatnonzero(k) + self.offset[i] for i, k in zip(photos, keep)])
         return dict(names=tuple(self.names[i] for i in photos), sizes=self.sizes[photos],
                     groups=cameras, params=params, poses=poses,
-                    keypoints=[self.kp[i][k] for i, k in zip(photos, keep)], verified=verified)
+                    keypoints=[self.kp[i][k] for i, k in zip(photos, keep)], verified=verified,
+                    faces=[None if self.faces[i] is None else self.faces[i][k] for i, k in zip(photos, keep)])
 
 
 def similarity(src: np.ndarray, dst: np.ndarray):
@@ -222,8 +243,14 @@ def colours(sv: Survey, keypoints: np.ndarray, root: Path) -> np.ndarray:
             return
         at = np.flatnonzero(photo == i)
         h, w = img.shape[:2]
-        x = np.clip((xy[at, 0] * w / sv.sizes[i][1]).astype(int), 0, w - 1)
-        y = np.clip((xy[at, 1] * h / sv.sizes[i][0]).astype(int), 0, h - 1)
+        across, down = xy[at].T
+        wide, high = sv.sizes[i][1], sv.sizes[i][0]
+        if sv.faces[i] is not None:  # Back onto the sheet.
+            face = sv.faces[i][keypoints[at] - sv.offset[i]]
+            across, down = across + face % cube.COLUMNS * wide, down + face // cube.COLUMNS * high
+            wide, high = wide * cube.COLUMNS, high * cube.ROWS
+        x = np.clip((across * w / wide).astype(int), 0, w - 1)
+        y = np.clip((down * h / high).astype(int), 0, h - 1)
         out[at] = img[y, x, ::-1]
 
     with ThreadPoolExecutor(8) as pool:
@@ -257,7 +284,8 @@ def run_group(sv: Survey, photos: np.ndarray, gpu: Adjuster, job: dict,
               say: Callable[[str], None] = say) -> dict:
     rot, pos = sv.rot.copy(), sv.pos.copy()
     counts = np.bincount(sv.cameras[photos])
-    centre = int(counts[counts > 0].min()) >= FULL_LENS_PHOTOS
+    counts = counts[(counts > 0) & ~sv.cubes[:len(counts)]]
+    centre = len(counts) > 0 and int(counts.min()) >= FULL_LENS_PHOTOS
     have, room, capacity = max(1, sv.observations(photos)), gpu.observations(), gpu.photos()
     per_photo = min(OBS_PER_PHOTO, max(MIN_OBS_PER_PHOTO, room // len(photos)))
     share = min(1.0, per_photo * len(photos) / have)
@@ -305,4 +333,4 @@ def run_group(sv: Survey, photos: np.ndarray, gpu: Adjuster, job: dict,
     say(f"{len(xyz):,} points from {obs:,} observations, {err:.2f} px, {time.time() - t:.0f} s")
     sizes = np.array([sv.sizes[np.flatnonzero(sv.cameras == c)[0]][::-1] for c in which])
     return dict(names=np.array([sv.names[i] for i in photos]), rotations=rot[photos], centres=pos[photos],
-                camera=cams, params=full[which], sizes=sizes, points=xyz, colours=rgb, error=err)
+                camera=cams, params=full[which], cubes=sv.cubes[which], sizes=sizes, points=xyz, colours=rgb, error=err)

@@ -8,7 +8,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import sys
 import threading
 import time
 from collections.abc import Callable
@@ -22,7 +21,7 @@ import slangpy as spy
 
 from engine.backend.densify.morton import morton_bounds
 from engine.backend.densify.structure_tensor import StructureTensor
-from engine.backend.memory.budget import GIB, allocated_bytes, available_bytes, fit_capacity
+from engine.backend.memory.budget import GIB, allocated_bytes, available_bytes, fit_capacity, host_memory_bytes
 from engine.backend.platform import query_video_memory
 from engine.backend.render.pipeline import (
     TrainingPipeline,
@@ -74,6 +73,7 @@ from engine.frontend.schedule import (
 )
 from engine.frontend.viewer.session import ResultInfo, TrainingState
 from engine.frontend.viewer.viewer_control import ViewerSession
+from engine.sfm.cube import hidden_in, split_name
 
 # t0 for the run report's process_wall_s; trails the true process start by the import cost.
 PLENTY = 0.6  # "auto" keeps the photos on the GPU when they and the splats take up to this share of its free memory.
@@ -212,7 +212,9 @@ class TrainingApplication:
         self.config = RunConfig.from_args(self.args, scene.extent)
         self._write_resolved_config()
         self._prepare_target_dataset()
-        if getattr(self.args, "auto_lens", False):
+        # The faces of a panorama have no lens whose edges darken.
+        if getattr(self.args, "auto_lens", False) and not any(
+                split_name(im.image_name)[1] is not None for im in scene.colmapScene.images):
             start = time.perf_counter()
             from engine.data.lens_calibration import fit_lens_strength
             indices = {scene.colmapScene.images[i].image_name: i for i in scene.train_indices}
@@ -290,6 +292,13 @@ class TrainingApplication:
             if alpha is not None:
                 packed = packed.copy()
                 packed[..., 3] = alpha
+        if self.args.w_alpha <= 0:
+            entry = self._sceneContext.colmapScene.images[index]
+            face = split_name(entry.image_name)[1]
+            below = None if face is None else hidden_in(self._sceneContext.colmapScene.image_dir, packed.shape[0])
+            if below is not None and below[face].any():
+                packed = packed.copy()
+                packed[below[face], 3] = 0
         if self.region is not None and self.args.w_alpha <= 0:
             mask = self.region.pixels(self._sceneContext.colmapScene.images[index].camera)
             if mask is not None:
@@ -1397,28 +1406,6 @@ class TrainingLoop:
             stage_timing=stage_timing,
             stop_reason=self.stop_reason,
         )
-
-
-def host_memory_bytes() -> int | None:
-    """Physical RAM in bytes, or None when the platform does not say."""
-    try:
-        if sys.platform == "win32":
-            import ctypes
-
-            class _Status(ctypes.Structure):
-                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong),
-                            ("total", ctypes.c_ulonglong), ("avail", ctypes.c_ulonglong),
-                            ("page_total", ctypes.c_ulonglong), ("page_avail", ctypes.c_ulonglong),
-                            ("virtual_total", ctypes.c_ulonglong), ("virtual_avail", ctypes.c_ulonglong),
-                            ("extended", ctypes.c_ulonglong)]
-            status = _Status()
-            status.length = ctypes.sizeof(_Status)
-            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
-                return int(status.total)
-            return None
-        return int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
-    except (AttributeError, OSError, ValueError):
-        return None
 
 
 def main() -> None:

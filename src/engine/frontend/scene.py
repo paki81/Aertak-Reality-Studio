@@ -13,6 +13,7 @@ import numpy as np
 from engine.backend.densify.morton import morton_bounds
 from engine.data.colmap import ColmapDataset, ColmapImageEntry, load_colmap
 from engine.data.dataset import Camera
+from engine.sfm.cube import photo_groups
 
 
 @dataclass(frozen=True)
@@ -54,14 +55,16 @@ def split_camera_sets(images: Sequence[ColmapImageEntry], test_indices: Sequence
     return CameraSet("eval", named(test_indices)), CameraSet("train", named(train_indices))
 
 
-def holdout_split(camera_count: int, stride: int,
-                  holdout: bool) -> tuple[list[int], list[int]]:
-    """``(test, train)`` indices: every ``stride``-th camera is held out (3DGS
-    llffhold); without holdout every camera is both trained and evaluated."""
+def holdout_split(camera_count: int, stride: int, holdout: bool,
+                  names: Sequence[str] | None = None) -> tuple[list[int], list[int]]:
+    """``(test, train)`` indices: every ``stride``-th photo is held out (3DGS
+    llffhold), a panorama with all its faces (known by ``names``); without holdout every camera is both trained and
+    evaluated."""
     if not holdout:
         return list(range(camera_count)), list(range(camera_count))
-    return ([i for i in range(camera_count) if i % stride == 0],
-            [i for i in range(camera_count) if i % stride != 0])
+    groups = [[i] for i in range(camera_count)] if names is None else photo_groups(names)
+    return (sorted(i for k, g in enumerate(groups) if k % stride == 0 for i in g),
+            sorted(i for k, g in enumerate(groups) if k % stride != 0 for i in g))
 
 
 def load_scene_context(args: argparse.Namespace, prepared: ColmapDataset | None = None) -> SceneContext:
@@ -78,7 +81,8 @@ def load_scene_context(args: argparse.Namespace, prepared: ColmapDataset | None 
           f"scene_extent={colmap_scene.scene_extent:.3f}")
 
     stride = max(args.eval_holdout_stride, 1)
-    test_indices, train_indices = holdout_split(camera_count, stride, bool(args.eval_holdout))
+    test_indices, train_indices = holdout_split(camera_count, stride, bool(args.eval_holdout),
+                                                [im.image_name for im in colmap_scene.images])
     if getattr(args, "stereo_init", False) and initial_count < args.max_splats:
         from engine.data.stereo import DEFAULT_SEED_LIMIT, seed_from_stereo
         limit = min(DEFAULT_SEED_LIMIT, args.max_splats - initial_count)

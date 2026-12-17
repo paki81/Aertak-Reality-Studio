@@ -97,7 +97,8 @@ class SurveyController:
         a, ws = self.app.args, self.app.viewer.workspace
         return SurveyOptions(image_size=a.survey_image_size, video_stride=a.survey_video_stride,
                              aligner=(ws.survey_aligner if ws is not None else "") or a.survey_aligner,
-                             exclude=tuple(a.survey_exclude), backend=a.backend)
+                             exclude=tuple(a.survey_exclude), backend=a.backend,
+                             panoramas=a.survey_panoramas, hide_below=a.survey_hide_below)
 
     def run(self, folders: list[Path], out: Path, setup, steps=STEPS) -> None:
         """The chosen steps in order; a step that fails stops the ones after it."""
@@ -169,7 +170,7 @@ class SurveyController:
         if setup is None or self.engine is None or not self.engine.result:
             return
         result = self.engine.result
-        tiles = result.get("tiles") or [{"photos": result["registered"],
+        tiles = result.get("tiles") or [{"photos": result.get("pictures", result["registered"]),
                                          "points": result.get("points", 0)}]
         self._size_setup(setup, max(int(t["photos"]) for t in tiles),
                          max(int(t["points"]) for t in tiles))
@@ -343,7 +344,7 @@ class SurveyController:
             if result.get("tiles"):
                 data = self._train_tiles(result["tiles"], setup, log)
             else:
-                self._size_setup(setup, result["registered"], result.get("points", 0))
+                self._size_setup(setup, result.get("pictures", result["registered"]), result.get("points", 0))
                 data = self._train(result["scene"], setup, log)
         except Exception as error:                     # noqa: BLE001
             status.fail(str(error))
@@ -467,12 +468,12 @@ class SurveyController:
         from engine.survey import tiles as T
         status, result = self.status, engine.result
         tiles = [T.Tile.from_json(t) for t in result.get("tiles") or []] or [
-            T.Tile((-T.INF, -T.INF), (T.INF, T.INF), result["registered"], result["registered"],
+            T.Tile((-T.INF, -T.INF), (T.INF, T.INF), *(2 * [result.get("pictures", result["registered"])]),
                    result.get("points", 0), result["scene"])]
         folders = folders_of(result)
         size = sharp.size_for(opts.resolution, max(t.photos for t in tiles),
                               sharp.largest_photo(folders), host_memory_bytes())
-        photos = sharp.SharpPhotos(out, size, folders)
+        photos = sharp.SharpPhotos(out, size, folders, backend=self.app.args.backend)
         photos.on_progress = lambda what, part: self._sharp_progress(photos, what, part)
         status.detail = f"preparing sharper photos ({size:,} px)"
         self.state.begin_activity("Preparing sharper photos")

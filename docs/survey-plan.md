@@ -30,7 +30,8 @@ photos ─► read GPS/XMP ─► site frame (UTM) ─► working copies ─► 
 3. **Working copies** at 2000 px, decoded in a separate process pool (the viewer never slows it).
 4. **Pairs**: each photo's look point (where the optical axis meets the ground) is matched with
    its 30 nearest look points within about one footprint, plus the next frames of its video.
-   This follows what the photos show, not the order they were taken in.
+   This follows what the photos show, not the order they were taken in. Photos without GPS pair with
+   their neighbours in the sequence and the photos most alike.
 5. **Features and matches** on the GPU (`engine.sfm.correspondences`), written to a COLMAP
    database: SIFT, 6,000 features per photo and never more than 9,000 (whole detail levels are
    kept, as COLMAP's SiftGPU does, so busy photos overshoot 6,000), then cross-checked matches

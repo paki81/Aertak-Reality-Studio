@@ -8,7 +8,10 @@ A tile trains on its own photos, on those looking within a margin of it, and on 
 part of their picture on its ground (as BlockGaussian, arXiv 2504.09048) or through the air above it:
 these show that nothing floats there. It starts from the points all of them show, around it too (both
 as VastGaussian, arXiv 2402.17427). It then keeps only the splats above its own ground: the kept parts
-fit together without gaps or doubles."""
+fit together without gaps or doubles.
+
+The six faces of a panorama are six pictures of one photo: they go to one tile together, by where it
+was taken, and a tile next to it takes only the faces that show its ground."""
 
 from __future__ import annotations
 
@@ -20,10 +23,12 @@ from pathlib import Path
 
 import numpy as np
 
+from engine.sfm import cube
 from engine.survey import colmap_io as io
 
 TILE_PHOTOS = 250
 LEAST_PHOTOS = 50
+PANORAMA = 2  # Photos a panorama counts as: six pictures, but of one place.
 BY = "ground and air"  # How photos are given to tiles; alignments that say otherwise are divided again.
 SHARE = 0.3  # Of a photo's picture on a tile's ground, for the tile to train on it.
 AIR = 0.25  # The same, through the air above the tile.
@@ -48,6 +53,11 @@ class Tile:
     @staticmethod
     def from_json(d: dict) -> "Tile":
         return Tile(tuple(d["lo"]), tuple(d["hi"]), d["core"], d["photos"], d["points"], d["scene"])
+
+
+def load(names) -> int:
+    """How many photos these pictures count as, for the size of a tile."""
+    return sum(PANORAMA if len(g) > 1 else 1 for g in cube.photo_groups(names))
 
 
 def look_points(model: io.Model) -> np.ndarray:
@@ -149,12 +159,15 @@ def shown(points: np.ndarray, seen: np.ndarray, step: float) -> np.ndarray:
     return np.isin(p[:, 0] * wide + p[:, 1], squares) & (p[:, 1] >= 0) & (p[:, 1] < wide)
 
 
-def split(looks: np.ndarray, cap: int = TILE_PHOTOS) -> list[tuple[np.ndarray, tuple, tuple]]:
-    """(photo indices, lower corner, upper corner) of every tile; the rectangles tile the plane."""
+def split(looks: np.ndarray, cap: int = TILE_PHOTOS,
+          counts: np.ndarray | None = None) -> list[tuple[np.ndarray, tuple, tuple]]:
+    """(photo indices, lower corner, upper corner) of every tile; the rectangles tile the plane.
+    ``counts``: how many photos each counts as."""
     leaves = []
+    counts = np.ones(len(looks), int) if counts is None else counts
 
     def go(idx: np.ndarray, lo: tuple, hi: tuple) -> None:
-        if len(idx) <= cap or len(idx) < 2 * LEAST_PHOTOS:
+        if counts[idx].sum() <= cap or counts[idx].sum() < 2 * LEAST_PHOTOS:
             leaves.append((idx, lo, hi))
             return
         pts = looks[idx]
@@ -228,12 +241,21 @@ def plan(scene: Path, out: Path, cap: int = TILE_PHOTOS, area=None,
     if area is not None:  # Split over the area: a photo at its edge may look mostly beyond it.
         looks = np.array([np.median(s[ok], axis=0) if (ok := area(s)).any() else look
                           for s, look in zip(seen, looks)])
+    groups = cube.photo_groups(model.names)
+    photo = np.empty(len(looks), int)
+    for g, rows in enumerate(groups):
+        photo[rows] = g
+        if cube.split_name(model.names[rows[0]])[1] is not None:
+            looks[rows] = model.centres[rows[0], :2]
+    places = looks[[rows[0] for rows in groups]]
+    counts = np.array([PANORAMA if len(rows) > 1 else 1 for rows in groups])
     foot = footprint(model)
-    margin = max(2.0 * spacing(looks), 0.15 * foot)
+    margin = max(2.0 * spacing(places), 0.15 * foot)
     point_margin = margin + 0.5 * foot
     shutil.rmtree(out, ignore_errors=True)
     ways, tiles = rays(model), []
-    for k, (idx, lo, hi) in enumerate(split(looks, cap)):
+    for k, (of_tile, lo, hi) in enumerate(split(places, cap, counts)):
+        idx = np.flatnonzero(np.isin(photo, of_tile))
         worth = share_inside(seen, lo, hi) / SHARE
         own = model.points[inside(model.points[:, :2], lo, hi)]
         if len(own) >= 100:  # The outer tiles have no end: their box ends with their points.

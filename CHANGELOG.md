@@ -5,6 +5,21 @@ Each release's section here is the top of its release page on GitHub.
 ## Unreleased
 
 **Better**
+- On Macs, newly trained models come out sharper: the trainer now adds up the tiny per-photo corrections in floating point, using a feature of Apple graphics chips, instead of rounding each one to a coarse grid. A bit over a third of a decibel of image quality on the test scene.
+
+## 0.3.0
+
+**New**
+- Photos from 360° cameras: add stitched panoramas (equirectangular, twice as wide as high) like any other photos, alone or mixed with them. They are recognized by themselves and aligned as one photo each, and the model trains on all they see. The alignment step's advanced settings can hide the person or pole below the camera.
+- A sky behind the model in the 3D view: choose one of five 360° skies or your own panorama, and turn it. Click the statistics at the top left of the view, or use the **View** menu. It is only shown in the view: training, exports and saved frames do not contain it.
+
+**Fixed**
+- When only some of the photos have GPS, the others are no longer left out. They are placed by what they share with the rest, and the result is georeferenced as before.
+- Black and very dark surfaces become solid in newly trained models, not see-through holes.
+- Newly trained models no longer have a haze of a few hundred giant splats over them.
+- **Hide floaters** keeps the ground under trees, roofs and cables, and is off until you turn it on.
+
+**Better**
 - On Macs with Retina displays the 3D view and the Studio interface now render at full resolution, with a dock icon and the application name in the menu bar.
 
 ## 0.2.18

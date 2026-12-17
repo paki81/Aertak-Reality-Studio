@@ -4,6 +4,8 @@
 // for the fundamental matrix (7 points, Sampson error) and the homography (4 points, transfer
 // error), 4 px, confidence 0.999, 100 to 10,000 trials, each refined on its inliers (LO-RANSAC).
 // Points are normalised per image: (x - centre) * scale, scale 2 / max(width, height).
+// With SFM_RAYS (pairs with a panorama, whose points lie all around) they are directions instead,
+// and the errors are the same ones measured on the sphere, in pixels.
 
 #include "common/df64.slang"
 
@@ -190,17 +192,69 @@ uint hash(uint x)
 
 struct Points
 {
+#ifdef SFM_RAYS
+    StructuredBuffer<float4> rays;
+#else
     StructuredBuffer<float2> kp;
+#endif
     StructuredBuffer<uint2> matches;
     uint first, kp_a, kp_b;
     float4 norm;  // centre a, centre b
     float2 scale; // scale a, scale b
 
+#ifdef SFM_RAYS
+    float4 a(uint k) { return rays[kp_a + matches[first + k].x]; }
+    float4 b(uint k) { return rays[kp_b + matches[first + k].y]; }
+#else
     float2 a(uint k) { return (kp[kp_a + matches[first + k].x] - norm.xy) * scale.x; }
     float2 b(uint k) { return (kp[kp_b + matches[first + k].y] - norm.zw) * scale.y; }
+#endif
 };
 
 typealias Mat3 = float3x3;
+
+#ifdef SFM_RAYS
+// xyz a direction. w > 0: of unit length, w radians a pixel. w < 0: an ordinary photo's normalised
+// point (x, y, 1), -w units a pixel.
+typealias Point = float4;
+
+// The squared length of the gradient, per pixel of p, of dot(line, p.xyz).
+float slope2(float3 l, Point p, float e)
+{
+    return (p.w > 0.0 ? max(dot(l, l) - e * e, 0.0) : dot(l.xy, l.xy)) * p.w * p.w;
+}
+
+float sampson(Mat3 f, Point p, Point q)
+{
+    float3 fx = mul(f, p.xyz), fty = mul(q.xyz, f);
+    float e = dot(q.xyz, fx);
+    float d = slope2(fx, q, e) + slope2(fty, p, e);
+    return d > 0.0 ? e * e / d : 1e30;
+}
+
+float transfer(Mat3 h, Point p, Point q)
+{
+    float3 x = mul(h, p.xyz);
+    if (q.w > 0.0)
+    {
+        float3 off = cross(x, q.xyz);  // The sine of the angle, times the length of x.
+        float n = dot(x, x);
+        return n > 0.0 ? dot(off, off) / (n * q.w * q.w) : 1e30;
+    }
+    if (abs(x.z) < 1e-12) return 1e30;
+    float2 d = (x.xy / x.z - q.xy) / q.w;
+    return dot(d, d);
+}
+
+// Two directions t across q: t . (H p) = 0 says that H p points to q.
+float3 across(Point q, uint half)
+{
+    if (q.w < 0.0) return half == 0 ? float3(0.0, -1.0, q.y) : float3(1.0, 0.0, -q.x);
+    float3 t = normalize(cross(q.xyz, abs(q.x) < 0.6 ? float3(1.0, 0.0, 0.0) : float3(0.0, 1.0, 0.0)));
+    return half == 0 ? t : cross(q.xyz, t);
+}
+#else
+typealias Point = float2;
 
 float sampson(Mat3 f, float2 p, float2 q)
 {
@@ -218,6 +272,7 @@ float transfer(Mat3 h, float2 p, float2 q)
     float2 d = x.xy / x.z - q;
     return dot(d, d);
 }
+#endif
 
 // Null space of the r x 9 system a (r = 7: two vectors; r = 8: one) by Gauss-Jordan with
 // partial pivoting. False when the rank is short.
@@ -389,8 +444,13 @@ void jacobiSmallest(inout real m[9][9], out real v[9])
     for (uint i = 0; i < 9; i++) v[i] = e[i][smallest];
 }
 
-void rowOf(bool homography, uint half, float2 p, float2 q, out real r[9])
+void rowOf(bool homography, uint half, Point p, Point q, out real r[9])
 {
+#ifdef SFM_RAYS
+    float3 l = homography ? across(q, half) : q.xyz;
+    for (uint i = 0; i < 3; i++)
+        for (uint j = 0; j < 3; j++) r[3 * i + j] = real(l[i]) * real(p[j]);
+#else
     real x1 = real(p.x), y1 = real(p.y), x2 = real(q.x), y2 = real(q.y);
     if (!homography)
     {
@@ -407,6 +467,7 @@ void rowOf(bool homography, uint half, float2 p, float2 q, out real r[9])
         r[0] = x1; r[1] = y1; r[2] = 1; r[3] = 0; r[4] = 0; r[5] = 0;
         r[6] = -x2 * x1; r[7] = -x2 * y1; r[8] = -x2;
     }
+#endif
 }
 
 groupshared real _sum[VERIFY_GROUP][15];
@@ -429,7 +490,7 @@ void refine(Points pts, uint n, bool homography, float thr2, uint lid, inout Sco
             for (uint e = 0; e < 15; e++) acc[e] = real(0.0);
             for (uint k = lid; k < n; k += VERIFY_GROUP)
             {
-                float2 p = pts.a(k), q = pts.b(k);
+                Point p = pts.a(k), q = pts.b(k);
                 float r = homography ? transfer(current, p, q) : sampson(current, p, q);
                 if (r > thr2) continue;
                 for (uint half = 0; half < (homography ? 2u : 1u); half++)
@@ -481,7 +542,7 @@ void refine(Points pts, uint n, bool homography, float thr2, uint lid, inout Sco
         Score partial = { 0u, 0.0 };
         for (uint k = lid; k < n; k += VERIFY_GROUP)
         {
-            float2 p = pts.a(k), q = pts.b(k);
+            Point p = pts.a(k), q = pts.b(k);
             float r = homography ? transfer(fitted, p, q) : sampson(fitted, p, q);
             if (r <= thr2) { partial.count++; partial.cost += r; }
             else partial.cost += thr2;
@@ -544,11 +605,20 @@ Score ransac(Points pts, uint n, bool homography, float thr2, uint seed, uint li
         {
             for (uint i = 0; i < 4; i++)
             {
-                float2 p = pts.a(idx[i]), q = pts.b(idx[i]);
+                Point p = pts.a(idx[i]), q = pts.b(idx[i]);
+#ifdef SFM_RAYS
+                float3 l0 = across(q, 0), l1 = across(q, 1);
+                for (uint j = 0; j < 9; j++)
+                {
+                    a[2 * i][j] = l0[j / 3] * p[j % 3];
+                    a[2 * i + 1][j] = l1[j / 3] * p[j % 3];
+                }
+#else
                 a[2 * i][3] = -p.x; a[2 * i][4] = -p.y; a[2 * i][5] = -1.0;
                 a[2 * i][6] = q.y * p.x; a[2 * i][7] = q.y * p.y; a[2 * i][8] = q.y;
                 a[2 * i + 1][0] = p.x; a[2 * i + 1][1] = p.y; a[2 * i + 1][2] = 1.0;
                 a[2 * i + 1][6] = -q.x * p.x; a[2 * i + 1][7] = -q.x * p.y; a[2 * i + 1][8] = -q.x;
+#endif
             }
             float v0[9], v1[9];
             if (nullSpace(a, 8, v0, v1))
@@ -561,10 +631,14 @@ Score ransac(Points pts, uint n, bool homography, float thr2, uint seed, uint li
         {
             for (uint i = 0; i < 7; i++)
             {
-                float2 p = pts.a(idx[i]), q = pts.b(idx[i]);
+                Point p = pts.a(idx[i]), q = pts.b(idx[i]);
+#ifdef SFM_RAYS
+                for (uint j = 0; j < 9; j++) a[i][j] = q[j / 3] * p[j % 3];
+#else
                 a[i][0] = q.x * p.x; a[i][1] = q.x * p.y; a[i][2] = q.x;
                 a[i][3] = q.y * p.x; a[i][4] = q.y * p.y; a[i][5] = q.y;
                 a[i][6] = p.x; a[i][7] = p.y; a[i][8] = 1.0;
+#endif
             }
             float v0[9], v1[9];
             if (nullSpace(a, 7, v0, v1))
@@ -626,7 +700,12 @@ Score ransac(Points pts, uint n, bool homography, float thr2, uint seed, uint li
 // that its result does not depend on the other pairs.
 [shader("compute")]
 [numthreads(VERIFY_GROUP, 1, 1)]
-void verify(uint3 gid: SV_GroupID, uint lid: SV_GroupIndex, StructuredBuffer<float2> kp,
+void verify(uint3 gid: SV_GroupID, uint lid: SV_GroupIndex,
+#ifdef SFM_RAYS
+            StructuredBuffer<float4> kp,
+#else
+            StructuredBuffer<float2> kp,
+#endif
             StructuredBuffer<uint2> matches, StructuredBuffer<uint4> pairs, StructuredBuffer<float4> norms,
             StructuredBuffer<float2> scales, StructuredBuffer<uint> counts, StructuredBuffer<uint> keys,
             RWStructuredBuffer<float> results,
@@ -639,6 +718,9 @@ void verify(uint3 gid: SV_GroupID, uint lid: SV_GroupIndex, StructuredBuffer<flo
     Points pts = { kp, matches, p.x, p.z, p.w, norms[pair], scales[pair] };
     float scale = sqrt(scales[pair].x * scales[pair].y);
     float thr2 = (max_error * scale) * (max_error * scale);
+#ifdef SFM_RAYS
+    thr2 = max_error * max_error;
+#endif
     Score sf = { 0u, 0.0 }, sh = { 0u, 0.0 };
     float f[9], h[9];
     for (uint i = 0; i < 9; i++) { f[i] = 0.0; h[i] = 0.0; }

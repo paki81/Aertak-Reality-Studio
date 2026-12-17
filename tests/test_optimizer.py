@@ -15,6 +15,7 @@ zeroed grad accumulators are compared to a numpy Adam reference.
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from _pipeline_testkit import TestPipeline
 from engine.backend.compute.fixed_point import fixed_point_format
@@ -159,3 +160,83 @@ def test_adam_step_matches_reference(gpu_device) -> None:
         raw = np.frombuffer(p.buffers.gradients.params[name].storage.to_numpy().tobytes(),
                             dtype=fmt.dtype)
         assert np.all(raw[:N] == 0), f"grad buffer {name} not zeroed after Adam"
+
+
+def test_adam_nan_gradient_is_cleared_not_sticky(gpu_device) -> None:
+    """A NaN in one channel skips the splat's update but its gradients must still be
+    cleared. fp32 accumulators can hold a NaN (integer fixed-point could not), so a
+    leftover NaN would be re-read every step and the splat would never train again."""
+    from engine.backend.compute.fixed_point import FIXED_POINT_FP32
+
+    device = gpu_device
+    W = H = 8
+    max_splats = 16
+    N = 2
+    p = TestPipeline(device=device, width=W, height=H, max_splats=max_splats,
+                     loss_config=LossConfig(ssim_weight=0.0, alpha_weight=0.0))
+    fmt = fixed_point_format(p.slang_session)
+    if fmt is not FIXED_POINT_FP32:
+        pytest.skip("a NaN gradient can only exist with fp32 accumulation")
+
+    means = np.array([[0.10, 0.20, 2.50], [-0.30, 0.05, 3.10]], dtype=np.float32)
+    log_scales = np.log(np.full((N, 3), 0.25, np.float32))
+    rot_quats = np.tile(np.array([1.0, 0.0, 0.0, 0.0], np.float32), (N, 1))
+    opacities = np.full(N, 0.7, np.float32)
+    color_logits = np.zeros((N, 3), np.float32)
+    p.set_primitive_from_numpy(means=means, log_scales=log_scales,
+                               rot_quats=rot_quats, opacities=opacities,
+                               color_logits=color_logits)
+
+    before = np.frombuffer(p.buffers.primitive.values.storage.to_numpy().tobytes(),
+                           dtype=np.float32).reshape(-1, 14)[:N].copy()
+
+    lr = dict(mean=1e-3, scale=5e-3, rot=2e-3, opacity=5e-2, color=2.5e-3)
+    bc1 = 1.0 - BETA1 ** 4
+    bc2 = 1.0 - BETA2 ** 4
+    pixels_per_step = float(W * H)
+
+    def write_grads(nan: bool) -> None:
+        for ci, name in enumerate(GRAD_SCALAR_COMPONENTS):
+            fixed = np.zeros(max_splats, dtype=fmt.dtype)
+            vals = 0.5 + 0.1 * ci + 0.3 * np.arange(N)
+            if nan and name == "color_r":
+                vals = vals.copy()
+                vals[0] = np.nan
+            fixed[:N] = vals.astype(fmt.dtype)
+            p.buffers.gradients.params[name].storage.copy_from_numpy(fixed)
+
+    def run_adam() -> None:
+        p.commands.dispatch(p.kernels.kernel(*AdamOptimizer.KERNELS["adam"]), "adam",
+            thread_count=[max_splats, 1, 1],
+            gaussians=p.buffers.primitive.values.storage,
+            adam_state=p.buffers.adam.state.storage,
+            num_gaussians_counter=p.buffers.primitive.active_count.storage,
+            **p.buffers.gradients.param_kwargs(),
+            cluster_visible=p.buffers.raster.cluster_visible.storage,
+            cfg={"lr_mean": lr["mean"], "lr_scale": lr["scale"], "lr_rot": lr["rot"],
+                 "lr_opacity": lr["opacity"], "lr_color": lr["color"],
+                 "bias_correction1": bc1, "bias_correction2": bc2},
+            pixels_per_step=pixels_per_step)
+        device.wait_for_idle()
+
+    write_grads(nan=True)
+    run_adam()
+
+    # Splat 0 (the NaN one) must not move; splat 1 trains normally.
+    after_nan = np.frombuffer(p.buffers.primitive.values.storage.to_numpy().tobytes(),
+                              dtype=np.float32).reshape(-1, 14)[:N]
+    np.testing.assert_array_equal(after_nan[0], before[0])
+    assert not np.array_equal(after_nan[1], before[1]), "splat 1 should have trained"
+
+    # Every gradient buffer is zeroed — no NaN left behind anywhere.
+    for name in GRAD_SCALAR_COMPONENTS:
+        raw = np.frombuffer(p.buffers.gradients.params[name].storage.to_numpy().tobytes(),
+                            dtype=fmt.dtype)
+        assert np.all(raw[:N] == 0), f"grad buffer {name} not zeroed after a NaN step"
+
+    # And the splat trains again on the next step: the NaN was transient, not sticky.
+    write_grads(nan=False)
+    run_adam()
+    final = np.frombuffer(p.buffers.primitive.values.storage.to_numpy().tobytes(),
+                          dtype=np.float32).reshape(-1, 14)[:N]
+    assert not np.array_equal(final[0], before[0]), "the NaN splat never trained again"

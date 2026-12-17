@@ -34,10 +34,13 @@ class Fit:
     inliers: np.ndarray | None = None
     tolerance: float = 0.0
     local: bool = False  # levelled only: no GPS
+    located: int | None = None  # photos with GPS, when not all have it
 
     @property
     def trusted(self) -> bool:
         """Most photos agree with their GPS under one similarity, within the tolerance."""
+        if self.located is not None:
+            return self.used >= max(min(6, self.located), 0.5 * self.located) and self.gps_rms <= self.tolerance
         n = len(self.inliers) if self.inliers is not None else self.used
         return self.used >= max(6, 0.5 * n) and self.gps_rms <= self.tolerance
 
@@ -49,10 +52,11 @@ class Fit:
             return f"no GPS: levelled from the cameras, scale {self.scale:.4g}, no coordinate system"
         a = f", neighbours {self.anchor_rms:.2f} m ({self.anchors} shared photos)" \
             if self.anchor_rms is not None else ""
+        n = self.located if self.located is not None else len(self.inliers) if self.inliers is not None else self.used
+        without = len(self.inliers) - self.located if self.located is not None else 0
         return (f"scale {self.scale:.4g}, GPS residual {self.gps_rms:.2f} m over {self.used} photos"
-                + (f" (fitted on the {self.used} closest of {len(self.inliers)})"
-                   if self.inliers is not None and self.used < len(self.inliers) else "")
-                + a + (", gravity fixed the roll (straight flight line)" if self.degenerate else ""))
+                + (f" (fitted on the {self.used} closest of {n})" if self.used < n else "")
+                + (f", {without} without GPS placed by their matches" if without else "") + a + (", gravity fixed the roll (straight flight line)" if self.degenerate else ""))
 
 
 def umeyama(src: np.ndarray, dst: np.ndarray, w: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
@@ -174,7 +178,17 @@ def fit(centres: np.ndarray, rotations: np.ndarray, gps: np.ndarray,
     """The similarity taking reconstruction ``centres`` (n, 3) to the site frame.
 
     ``gps`` (n, 3) is each photo's GPS position in the site frame; ``anchors`` maps an index
-    to the position a neighbouring chunk already gave that photo."""
+    to the position a neighbouring chunk already gave that photo. Photos without GPS (a row that
+    is not finite) have no say in the fit and move with the others; at least 3 must have it."""
+    there = np.isfinite(gps).all(axis=1)
+    if not there.all():
+        if there.sum() < 3:
+            raise ValueError("fewer than 3 of these photos have GPS")
+        index = np.cumsum(there) - 1
+        found = fit(centres[there], rotations[there], gps[there],
+                    {int(index[i]): a for i, a in (anchors or {}).items() if there[i]})
+        found.inliers, found.located = np.ones(len(centres), dtype=bool), int(there.sum())
+        return found
     anchors = anchors or {}
     n = len(centres)
     extent = float(np.sqrt(np.mean(np.sum((gps - gps.mean(0)) ** 2, axis=1))))

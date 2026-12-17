@@ -119,6 +119,7 @@ void linearize(
     StructuredBuffer<float> points,
     StructuredBuffer<uint> obs_index,
     StructuredBuffer<float2> obs_xy,
+    StructuredBuffer<uint> obs_face,
     StructuredBuffer<uint> image_camera,
     StructuredBuffer<uint> free_params,
     RWStructuredBuffer<float2> res,
@@ -126,6 +127,7 @@ void linearize(
     RWStructuredBuffer<float> jp,
     RWStructuredBuffer<float> cost,
     uniform float3 pivot,
+    uniform uint faces,
     uniform uint model,
     uniform uint free_count,
     uniform uint count)
@@ -133,7 +135,7 @@ void linearize(
     uint o = tid.x;
     if (o >= count) return;
     uint point = obs_index[2 * o + 1];
-    Observation ob = observe(params, poses, points, obs_index, obs_xy, image_camera, model, o);
+    Observation ob = observe(params, poses, points, obs_index, obs_xy, obs_face, image_camera, faces, model, o);
     float squared = dot(ob.residual, ob.residual);
     float weight = rsqrt(sqrt(1.0 + squared));
     cost[o] = squared / (sqrt(1.0 + squared) + 1.0);

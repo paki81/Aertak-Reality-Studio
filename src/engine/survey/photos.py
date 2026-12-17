@@ -4,7 +4,10 @@
 
 GPS comes from EXIF. DJI photos also carry the height above take-off and the gimbal pitch in
 their XMP block; frames extracted from a video (``<clip>_frame_<n>.jpg``) carry GPS only, so
-their order comes from the frame number and their stream from the clip name."""
+their order comes from the frame number and their stream from the clip name.
+
+A 360 panorama (equirectangular) is known by its GPano XMP block or, without one, by being a whole
+sphere twice as wide as high (:func:`panorama_kind`). Its working name says so (:mod:`engine.sfm.cube`)."""
 from __future__ import annotations
 
 import math
@@ -13,12 +16,18 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from engine.sfm import cube
+
 PHOTO_SUFFIXES = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".bmp")
 _FRAME = re.compile(r"^(?P<clip>.+?)_frame_(?P<n>\d+)$", re.IGNORECASE)
 _XMP = {"rel_alt": re.compile(rb'RelativeAltitude="([-+\d.]+)"'),
         "pitch": re.compile(rb'GimbalPitchDegree="([-+\d.]+)"'),
         "roll": re.compile(rb'GimbalRollDegree="([-+\d.]+)"'),
         "yaw": re.compile(rb'(?:GimbalYawDegree|FlightYawDegree)="([-+\d.]+)"')}
+_GPANO = {key: re.compile(rb'GPano:' + key.encode() + rb'\s*(?:=\s*["\']|>)\s*([^"\'<]+)') for key in (
+    "ProjectionType", "FullPanoWidthPixels", "FullPanoHeightPixels", "CroppedAreaImageWidthPixels",
+    "CroppedAreaImageHeightPixels")}
+PANORAMAS = ("auto", "all", "never")  # Which photos are panoramas: see panorama_kind.
 
 
 @dataclass
@@ -38,6 +47,8 @@ class Photo:
     roll: float | None = None
     xyz: tuple[float, float, float] | None = None
     camera: str = ""
+    panorama: bool = False
+    partial: bool = False  # A panorama that is not the whole sphere: not usable.
 
     @property
     def located(self) -> bool:
@@ -63,10 +74,41 @@ def _timestamp(text: str | None, subsec: str | None) -> float | None:
     return t
 
 
-def read_photo(path: Path, root: Path | None = None, label: str = "", need_gps: bool = True) -> Photo | None:
+def panorama_kind(path: Path, head: bytes, width: int, height: int, focal: bool, which: str = "auto") -> str:
+    """``whole`` for a 360 panorama, ``part`` for one that does not cover the sphere, else "".
+
+    ``auto`` believes the GPano block; without one, a photo exactly twice as wide as high that records
+    no focal length is a panorama when its edges continue each other. ``all`` takes every photo of
+    that shape, ``never`` none."""
+    if which == "never":
+        return ""
+    double = abs(width - 2 * height) <= 2
+    found = {k: m[1].strip().decode("ascii", "replace") for k, rx in _GPANO.items() if (m := rx.search(head))}
+    if found.get("ProjectionType", "").lower() == "equirectangular":
+        def covers(full: str, cropped: str) -> bool:
+            try:
+                return float(found[cropped]) >= 0.99 * float(found[full])
+            except (KeyError, ValueError):
+                return True
+        whole = (double and covers("FullPanoWidthPixels", "CroppedAreaImageWidthPixels")
+                 and covers("FullPanoHeightPixels", "CroppedAreaImageHeightPixels"))
+        return "whole" if whole else "part"
+    if not double or (which != "all" and focal):
+        return ""
+    if which == "all":
+        return "whole"
+    import cv2
+    try:
+        return "whole" if cube.wraps(cube.read(path, cv2.IMREAD_REDUCED_GRAYSCALE_8)) else ""
+    except OSError:
+        return ""
+
+
+def read_photo(path: Path, root: Path | None = None, label: str = "", need_gps: bool = True,
+               panoramas: str = "auto") -> Photo | None:
     """The photo's position and metadata; None when it cannot be read, or has no GPS while
     ``need_gps`` (without it, its position is NaN). ``label`` prefixes its name when the survey has
-    several folders."""
+    several folders. ``panoramas``: see :func:`panorama_kind`."""
     from PIL import Image
     try:
         with Image.open(path) as im:
@@ -104,9 +146,15 @@ def read_photo(path: Path, root: Path | None = None, label: str = "", need_gps: 
     else:
         stream = rel.parent.as_posix()
         order = _timestamp(sub.get(36867), sub.get(37521)) or 0.0
+    camera = _camera(rel, exif, sub, width, height)
+    kind = panorama_kind(path, head, width, height, bool(camera.split("|")[2].strip("0.")), panoramas)
+    if kind == "whole":  # It looks everywhere: what it says of a gimbal is not its direction.
+        name, camera = cube.photo_name(name), f"{camera}|360"
+        xmp["pitch"] = xmp["yaw"] = xmp["roll"] = None
     return Photo(path=path, name=name, lat=lat, lon=lon, alt=alt, width=width, height=height,
                  stream=stream, order=order, rel_alt=xmp["rel_alt"], pitch=xmp["pitch"],
-                 yaw=xmp["yaw"], roll=xmp["roll"], camera=_camera(rel, exif, sub, width, height))
+                 yaw=xmp["yaw"], roll=xmp["roll"], camera=camera,
+                 panorama=kind == "whole", partial=kind == "part")
 
 
 def _camera(rel: Path, exif, sub, width: int, height: int) -> str:

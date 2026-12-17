@@ -66,10 +66,12 @@ def fixed_point_format(source: Any) -> FixedPointFormat:
         return FIXED_POINT_INT64
     defines = _session_defines(source)
     if defines is not None:
-        if FP32_DEFINE in defines:
-            return FIXED_POINT_FP32
+        # Same precedence as fixed_point.slang: int32 wins when both are present (the
+        # test suite forces the int32 fallback on fp32-default devices this way).
         if INT32_DEFINE in defines:
             return FIXED_POINT_INT32
+        if FP32_DEFINE in defines:
+            return FIXED_POINT_FP32
     device = source if hasattr(source, "has_feature") else getattr(source, "device", None)
     if device is not None and not supports_int64_atomics(device):
         if _uses_fp32_accumulator(device):

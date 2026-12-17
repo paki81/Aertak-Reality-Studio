@@ -116,44 +116,53 @@ static const float ADAM_BETA1   = 0.9;
 static const float ADAM_BETA2   = 0.999;
 static const float ADAM_EPSILON = 1e-8;
 
-// Adam step for one primitive that also clears its gradients; a NaN/Inf in any channel skips it.
+// Adam step for one primitive that also clears its gradients. A NaN/Inf in any channel
+// skips the update but not the clearing: the gradients are atomically accumulated floats
+// now, and a NaN left behind would poison this primitive forever.
 struct AdamPass
 {
     static void step<let N : int, P : IPrimitiveParameterStorage<N>>(
         P storage, AdamPlanes<N> planes, ChannelLearningRates<N> lrs,
         uint index, AdamConfig cfg, float inv_pixels)
     {
+        bool bad = false;
         [unroll]
         for (uint c = 0u; c < uint(N); ++c)
         {
             float g = planes.gradient(c, index, inv_pixels);
-            if (isnan(g) || isinf(g)) return;
+            if (isnan(g) || isinf(g)) bad = true;
         }
 
-        PrimitiveValues<N> values = storage.loadValues(index);
+        if (!bad)
+        {
+            PrimitiveValues<N> values = storage.loadValues(index);
+
+            [unroll]
+            for (uint c = 0u; c < uint(N); ++c)
+            {
+                uint addr = planes.address(c, index);
+                float g = fromFixed(planes.gradients[addr]) * inv_pixels;
+
+                float m = planes.moment1[addr];
+                float v = planes.moment2[addr];
+                m = ADAM_BETA1 * m + (1.0 - ADAM_BETA1) * g;
+                v = ADAM_BETA2 * v + (1.0 - ADAM_BETA2) * g * g;
+
+                float m_hat = m / cfg.bias_correction1;
+                float v_hat = v / cfg.bias_correction2;
+                values.data[c] = values.data[c]
+                               - lrs.rates[c] * m_hat / (sqrt(v_hat) + ADAM_EPSILON);
+
+                planes.moment1[addr] = m;
+                planes.moment2[addr] = v;
+            }
+
+            storage.storeValues(index, values);
+        }
 
         [unroll]
         for (uint c = 0u; c < uint(N); ++c)
-        {
-            uint addr = planes.address(c, index);
-            float g = fromFixed(planes.gradients[addr]) * inv_pixels;
-
-            float m = planes.moment1[addr];
-            float v = planes.moment2[addr];
-            m = ADAM_BETA1 * m + (1.0 - ADAM_BETA1) * g;
-            v = ADAM_BETA2 * v + (1.0 - ADAM_BETA2) * g * g;
-
-            float m_hat = m / cfg.bias_correction1;
-            float v_hat = v / cfg.bias_correction2;
-            values.data[c] = values.data[c]
-                           - lrs.rates[c] * m_hat / (sqrt(v_hat) + ADAM_EPSILON);
-
-            planes.moment1[addr] = m;
-            planes.moment2[addr] = v;
-            planes.gradients[addr] = fixed_t(0);
-        }
-
-        storage.storeValues(index, values);
+            planes.gradients[planes.address(c, index)] = fixed_t(0);
     }
 }
 

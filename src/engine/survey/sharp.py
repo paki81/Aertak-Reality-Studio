@@ -4,7 +4,7 @@
 
 The survey trains on photos reduced to 1600 pixels. Refining needs more detail than that, so the
 original photos are undistorted again at a larger size, with the lens the alignment found; the
-cameras stay exactly where the alignment put them."""
+cameras stay exactly where the alignment put them. The faces of a panorama are cut again from it."""
 from __future__ import annotations
 
 import json
@@ -16,6 +16,7 @@ from typing import Callable
 
 import numpy as np
 
+from engine.sfm import cube
 from engine.sfm.undistort import undistort_model
 from engine.survey import colmap_io as io
 from engine.survey.photos import labelled, list_photos, safe_name
@@ -88,7 +89,10 @@ class SharpPhotos:
     """The survey in ``out`` with its photos at ``size``, in ``_survey/sharp``."""
 
     def __init__(self, out: Path, size: int, folders: list[str],
-                 on_progress: Callable[[str, float | None], None] = lambda what, part: None) -> None:
+                 on_progress: Callable[[str, float | None], None] = lambda what, part: None,
+                 backend: str = "vulkan") -> None:
+        """``backend``: the graphics API that cuts panoramas into faces."""
+        self.backend = backend
         self.work = Path(out) / "_survey"
         self.root = self.work / "sharp"
         self.scene = self.root / "scene"
@@ -112,6 +116,10 @@ class SharpPhotos:
         shutil.rmtree(self.root, ignore_errors=True)
         model = io.read_model(self.work / "scene" / "sparse" / "0")
         self._copy(model.names)
+        below = self.work / "scene" / "images" / cube.BELOW_FILE
+        if below.is_file():
+            (self.scene / "images").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(below, self.scene / "images" / below.name)
         cameras: dict[str, tuple] = {}
         for d in sorted((self.work / "sparse").iterdir()):
             if (d / "images.bin").is_file():
@@ -126,13 +134,18 @@ class SharpPhotos:
     def _copy(self, names: list[str]) -> None:
         self.on_progress("Preparing sharper photos", None)
         found = sources(self.folders)
+        whole = {photo for n in names for photo, face in [cube.split_name(n)] if face is not None}
+        self.panoramas = {n: found[cube.original_name(n)] for n in whole if cube.original_name(n) in found}
+        found |= self.panoramas
+        names = sorted({cube.split_name(n)[0] for n in names})
         missing = [n for n in names if n not in found]
         if missing:
             raise RuntimeError(f"{len(missing):,} of the original photos are missing "
                                f"(for example {missing[0]})")
         self.root.mkdir(parents=True, exist_ok=True)
         listing = self.root / "photos.txt"
-        listing.write_text("".join(f"{found[n]}\t{self.root / 'photos' / n}\n" for n in names),
+        listing.write_text("".join(f"{found[n]}\t{self.root / 'photos' / n}\n" for n in names
+                                   if n not in self.panoramas),
                            encoding="utf-8")
         done = subprocess.run([sys.executable, "-m", "engine.survey.shrink", str(self.size),
                                str(listing)], capture_output=True, text=True,
@@ -156,9 +169,14 @@ class SharpPhotos:
                     sizes[cid] = im.size
         (lens / "cameras.bin").write_bytes(
             io.write_cameras(scaled_cameras(io.read_cameras(model.cameras_bin), sizes)))
-        undistort_model(lens, self.root / "photos", flat, self.size,
-                        lambda k, n: self.on_progress("Undistorting sharper photos", k / max(1, n)),
-                        lambda: self.stopped())
+        gpu = self._gpu() if self.panoramas else None
+        try:
+            undistort_model(lens, self.root / "photos", flat, self.size,
+                            lambda k, n: self.on_progress("Undistorting sharper photos", k / max(1, n)),
+                            lambda: self.stopped(), self.panoramas, gpu)
+        finally:
+            if gpu is not None:
+                gpu.close()
         model = io.read_model(flat / "sparse")
         records = {c[0]: c for c in io.read_cameras(model.cameras_bin)}
         out = {}
@@ -171,6 +189,13 @@ class SharpPhotos:
         shutil.rmtree(lens, ignore_errors=True)
         shutil.rmtree(flat, ignore_errors=True)
         return out
+
+    def _gpu(self):
+        from engine.sfm.gpu import Gpu
+        try:
+            return Gpu.create(self.backend)
+        except RuntimeError:
+            return None  # The processor cuts them.
 
     def part(self, key: str, names: set[str], points_from: str) -> str:
         """A scene of only ``names``, with the points of the scene at ``points_from``."""

@@ -92,10 +92,11 @@ class Database:
         return {row[0] for row in self.db.execute(
             "select name from images join keypoints using (image_id) where rows > 0")}
 
-    def add_camera(self, width: int, height: int, params: np.ndarray, prior_focal: bool) -> int:
+    def add_camera(self, width: int, height: int, params: np.ndarray, prior_focal: bool,
+                   model: int = OPENCV) -> int:
         """An OPENCV camera with its rig, as COLMAP's extractor makes one per group of photos."""
         cur = self.db.execute("insert into cameras (model, width, height, params, prior_focal_length) "
-                              "values (?, ?, ?, ?, ?)", (OPENCV, int(width), int(height),
+                              "values (?, ?, ?, ?, ?)", (int(model), int(width), int(height),
                                                          np.asarray(params, np.float64).tobytes(), int(prior_focal)))
         camera = int(cur.lastrowid)
         self.db.execute("insert into rigs (ref_sensor_id, ref_sensor_type) values (?, ?)", (camera, CAMERA_SENSOR))

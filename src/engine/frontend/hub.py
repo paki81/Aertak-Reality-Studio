@@ -1082,7 +1082,7 @@ class TrainingHub:
         # The run's split is fixed by --eval / --eval-holdout-stride, so the preview can show it already.
         args = self.app.args
         test, train = holdout_split(len(dataset.images), max(args.eval_holdout_stride, 1),
-                                    bool(args.eval_holdout))
+                                    bool(args.eval_holdout), [im.image_name for im in dataset.images])
         self.app.viewer.attach_scene(split_camera_sets(dataset.images, test, train), snap=True)
         first = dataset.images[0].camera if dataset.images else None
         info = state.snapshot().dataset

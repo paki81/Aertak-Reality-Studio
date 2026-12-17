@@ -82,6 +82,11 @@ class Refinement:
     def __init__(self, tracks: Tracks, options: Options) -> None:
         self.tracks, self.state, self.options = tracks, tracks.state, options
         self.component = components(tracks.num_images, tracks.pair_images)
+        self.known = np.zeros(len(self.state.params), bool)  # Cameras with nothing to refine: panoramas.
+        if tracks.face_of is not None:
+            cubes = np.zeros(tracks.num_images, bool)
+            cubes[tracks.view_image[tracks.view_face > 0]] = True
+            self.known[self.state.image_camera[cubes]] = True
         self.bundles: list[dict] = []
         self.moves: list[float] = []  # Per round, see moved().
 
@@ -125,7 +130,8 @@ class Refinement:
         ids, index = np.unique(points, return_inverse=True)
         if not len(ids):
             return dict(iterations=0, initial_cost=0.0, final_cost=0.0)
-        s.set_observations(t.image_of[keypoints], index, t.xy[keypoints])
+        s.set_observations(t.image_of[keypoints], index, t.xy[keypoints],
+                           None if t.face_of is None else t.face_of[keypoints])
         t.export_points(ids)
         summary = bundle.bundle_adjust(s, free, constant_pose, fixed, constant_camera,
                                        max_iterations=o.ba_max_iterations, function_tolerance=o.ba_function_tolerance,
@@ -171,7 +177,7 @@ class Refinement:
         constant = np.zeros(self.tracks.num_images, bool)
         for label in np.unique(self.component[observed]):
             constant[np.flatnonzero(observed & (self.component == label))[:2]] = True
-        self.bundle_adjust(free, constant, point_of=point_of)
+        self.bundle_adjust(free, constant, constant_camera=self.known, point_of=point_of)
         self.tracks.filter_points()
         self.tracks.compact()
 
@@ -187,11 +193,11 @@ class Refinement:
         if len(free):
             cameras_of = {}
             for camera, label in zip(s.image_camera.tolist(), labels.tolist()):
-                if label >= 0:
+                if label >= 0 and not self.known[camera]:
                     cameras_of.setdefault(camera, set()).add(label)
             shared = any(len(c) > 1 for c in cameras_of.values())
         inner_free = [] if shared else list(free)
-        constant_camera = np.zeros(len(s.params), bool)
+        constant_camera = self.known
         registered = np.isfinite(s.rotations).all((1, 2)) & np.isfinite(s.translations).all(1)
         if not registered.all():
             raise NotImplementedError("registering images without a pose")
@@ -234,8 +240,9 @@ def squared_errors(tracks: Tracks, keypoints: np.ndarray, xyz: np.ndarray) -> np
     """COLMAP's squared reprojection errors in pixels (inf where the point is behind)."""
     from engine.sfm.reference import project
     s = tracks.state
-    images = tracks.image_of[keypoints]
-    camera = np.einsum("nij,nj->ni", s.rotations[images], xyz) + s.translations[images]
+    images, views = tracks.image_of[keypoints], tracks.view_of[keypoints]
+    rotations, translations = tracks.view_poses()
+    camera = np.einsum("nij,nj->ni", rotations[views], xyz) + translations[views]
     pixels, valid = project(s.model, s.params[s.image_camera[images]], camera)[:2]
     errors = ((pixels - tracks.xy[keypoints]) ** 2).sum(1)
     return np.where(valid, errors, np.inf)

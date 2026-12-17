@@ -3,7 +3,8 @@
 """A survey's features and matches on the GPU, into COLMAP's database: what COLMAP's
 feature_extractor (OPENCV camera per group, focal length from EXIF, SIFT at most 2,000 px) and
 matches_importer (the planned pairs, verified) write. The database grows: photos with features
-and pairs already verified are kept."""
+and pairs already verified are kept. A panorama's working copy is the sheet of its faces
+(:mod:`engine.sfm.cube`); it stays one image, with the features of all six."""
 from __future__ import annotations
 
 import time
@@ -15,7 +16,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from engine.sfm.database import Database, pair_id
+from engine.sfm import cube
+from engine.sfm.database import OPENCV, Database, pair_id
 from engine.sfm.features import Features, Sift, SiftOptions
 from engine.sfm.gpu import Gpu
 from engine.sfm.matching import Matcher, MatchOptions
@@ -24,6 +26,7 @@ from engine.sfm.state import _USAGE
 FEATURE_SIZE = 2000
 MAX_FEATURES = 6000
 HARD_MAX_FEATURES = 9000
+FACE_FEATURES, FACE_HARD_MAX = 2000, 3000  # Of one face of a panorama: twice a photo's in all.
 FULL_FRAME_DIAGONAL = 43.27  # mm; COLMAP's 35 mm equivalent focal length is diagonal-based.
 DEFAULT_FOCAL = 1.2
 DECODERS = 8
@@ -59,9 +62,13 @@ class Correspondences:
     def __init__(self, gpu: Gpu, database: Path, images: Path, *,
                  progress: Callable[[int, int], None] = lambda done, total: None,
                  stopped: Callable[[], bool] = lambda: False,
-                 sky: Callable[[str], np.ndarray | None] = lambda name: None) -> None:
+                 sky: Callable[[str], np.ndarray | None] = lambda name: None,
+                 panoramas: set[str] | frozenset[str] = frozenset(), hide_below: float = 0.0) -> None:
+        """``panoramas``: the photos whose working copy is a sheet; ``sky`` gives six masks for them.
+        ``hide_below``: no features within so many degrees of straight down in them."""
         self.gpu, self.database, self.images = gpu, Path(database), Path(images)
         self.progress, self.stopped, self.sky = progress, stopped, sky
+        self.panoramas, self.hide_below = panoramas, float(hide_below)
         self.sift = Sift(gpu.commands, gpu.kernels, SiftOptions(MAX_FEATURES, HARD_MAX_FEATURES))
         self.matcher = Matcher(gpu.commands, gpu.kernels, MatchOptions())
         self.features: dict[str, Features] = {}  # Those with descriptors on the GPU.
@@ -71,6 +78,7 @@ class Correspondences:
     def close(self) -> None:
         """Frees the descriptors kept on the GPU."""
         self.features.clear()
+        self.matcher.close()
 
     def missing(self, names: list[str]) -> list[str]:
         with Database(self.database) as db:
@@ -93,8 +101,10 @@ class Correspondences:
                     continue
                 if key not in camera_of:
                     w, h = Image.open(self.images / name).size
-                    params, prior = camera_prior(self.images / name, w, h)
-                    camera_of[key] = db.add_camera(w, h, params, prior)
+                    whole = name in self.panoramas
+                    params, prior = ((cube.camera_params(h // cube.ROWS), True) if whole
+                                     else camera_prior(self.images / name, w, h))
+                    camera_of[key] = db.add_camera(w, h, params, prior, cube.CUBE if whole else OPENCV)
                 ids[name] = db.add_image(name, camera_of[key], positions.get(name))
             db.commit()
             # Decoding runs ahead in threads; reading descriptors back and storing them, behind.
@@ -103,7 +113,8 @@ class Correspondences:
                 for k, (name, (image, size, sky)) in enumerate(zip(todo, pool.map(self._load_image, todo))):
                     if self.stopped():
                         raise RuntimeError("stopped")
-                    features = self.sift.extract(image, sky)
+                    features = (self._cube_features(image, sky) if name in self.panoramas
+                                else self.sift.extract(image, sky))
                     if image.shape[::-1] != size:
                         features.keypoints[:, [0, 2, 3]] *= size[0] / image.shape[1]
                         features.keypoints[:, [1, 4, 5]] *= size[1] / image.shape[0]
@@ -117,6 +128,37 @@ class Correspondences:
             db.commit()
         return time.perf_counter() - started
 
+    def _cube_features(self, sheet: np.ndarray, sky: list | None) -> Features:
+        """The features of a panorama's six faces, in pixels of its sheet, each on the one face its
+        direction falls on."""
+        tile = sheet.shape[0] // cube.ROWS
+        focal, usual = cube.focal_of(tile), self.sift.options
+        keypoints, descriptors = [], []
+        self.sift.options = SiftOptions(FACE_FEATURES, FACE_HARD_MAX)
+        try:
+            for face, image in enumerate(cube.tiles(sheet)):
+                found = self.sift.extract(image, sky[face] if sky else None)
+                if not len(found.keypoints):
+                    continue
+                ways = cube.rays(found.keypoints[:, :2], np.full(len(found.keypoints), face), tile, focal)
+                keep = cube.face_of(ways) == face
+                if self.hide_below > 0:
+                    keep &= ways[:, 1] < np.cos(np.radians(self.hide_below))
+                own = found.keypoints[keep]
+                own[:, :2] += cube.tile_corner(face, tile)
+                keypoints.append(own)
+                descriptors.append(found.read_descriptors()[keep])
+        finally:
+            self.sift.options = usual
+        if not sum(map(len, keypoints)):
+            return Features(np.zeros((0, 6), np.float32), None)
+        return Features(np.concatenate(keypoints), self._upload(np.concatenate(descriptors)))
+
+    def _upload(self, descriptors: np.ndarray):
+        buffer = self.gpu.device.create_buffer(size=descriptors.nbytes, usage=_USAGE)
+        buffer.copy_from_numpy(np.array(descriptors))  # Writable: slangpy refuses read-only arrays.
+        return buffer
+
     def _store(self, db: Database, image: int, features: Features, k: int, n: int) -> None:
         db.write_features(image, features.keypoints, features.read_descriptors())
         self.progress(k, n)
@@ -125,7 +167,7 @@ class Correspondences:
         """The photo in grey in [0, 1], at most FEATURE_SIZE pixels, its own size, and its sky."""
         image = _gray(self.images / name)
         height, width = image.shape
-        scale = max(width, height) / FEATURE_SIZE
+        scale = 1.0 if name in self.panoramas else max(width, height) / FEATURE_SIZE
         if scale > 1:
             image = cv2.resize(image, (round(width / scale), round(height / scale)), interpolation=cv2.INTER_AREA)
         return image.astype(np.float32) / 255, (width, height), self.sky(name)
@@ -153,7 +195,8 @@ class Correspondences:
                 sizes = np.array([self.sizes[n] for n in names], float).reshape(-1, 2)
                 results = self.matcher.match([self.features[n] for n in names], sizes,
                                              np.array([(index[a], index[b]) for a, b in part]),
-                                             np.array([pair_id(ids[a], ids[b]) for a, b in part]))
+                                             np.array([pair_id(ids[a], ids[b]) for a, b in part]),
+                                             np.array([n in self.panoramas for n in names]))
                 for (a, b), r in zip(part, results):
                     db.write_pair(ids[a], ids[b], r.matches, r.inliers, r.config, r.F, r.H)
                 db.commit()
@@ -192,10 +235,7 @@ class Correspondences:
     def _load(self, db: Database, image: int, name: str) -> None:
         """A stored photo's features; its size is its camera's (camera keys include the size)."""
         keypoints, descriptors = db.read_features(image)
-        buffer = None
-        if len(descriptors):
-            buffer = self.gpu.device.create_buffer(size=descriptors.nbytes, usage=_USAGE)
-            buffer.copy_from_numpy(np.array(descriptors))  # Writable: slangpy refuses read-only arrays.
+        buffer = self._upload(descriptors) if len(descriptors) else None
         self.features[name] = Features(np.array(keypoints), buffer)
         (cam,) = db.db.execute("select camera_id from images where image_id = ?", (image,)).fetchone()
         self.sizes[name] = db.db.execute("select width, height from cameras where camera_id = ?", (cam,)).fetchone()

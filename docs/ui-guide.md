@@ -55,7 +55,7 @@ The tool drop-down appears when more than one tool is available for a step. Each
 
 | Step and tool | Main settings | Advanced settings |
 |---|---|---|
-| Align photos: GPS-guided alignment or Alignment from the matches | **Mask out the sky** (on by default) | Training photo size (800–6,000 px, default 1,600); Use every Nth video frame (default every 2nd); sequential matching by clip (off by default); Large-survey solver precision (Fast, Balanced, Precise) |
+| Align photos: GPS-guided alignment or Alignment from the matches | **Mask out the sky** (on by default) | Training photo size (800–6,000 px, default 1,600); Use every Nth video frame (default every 2nd); sequential matching by clip (off by default); Large-survey solver precision (Fast, Balanced, Precise); 360° panoramas (Recognize them, Every 2:1 photo, None); Hide below a 360° camera (degrees) (0–60, default 0) |
 | Train model: Gaussian splatting | Quality (Ultrafast, Balanced, Quality, Quality+; default Balanced); **Mask out the sky** | Steps (0 follows quality); Most splats (0 follows quality) |
 | Refine details: Detail refinement | Photo size (3,200 px or largest that fits; default 3,200 px); **Mask out the sky** | Steps per tile (default 4,000); Splat growth (default 1.6×); Base quality (default Balanced) |
 | Orthophoto | Detail (Draft, Standard, Full; default Standard) | Pixel size in cm (0 follows detail) |

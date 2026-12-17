@@ -14,6 +14,7 @@ from _gpu_testkit import require_or_skip_backend
 
 from engine.backend.compute.device import create_device, device_shader_defines
 from engine.backend.compute.fixed_point import (
+    FIXED_POINT_FP32,
     FIXED_POINT_INT32,
     FIXED_POINT_INT64,
     fixed_point_format,
@@ -124,6 +125,16 @@ def test_fixed_point_format_follows_device_atomic_int64_capability(monkeypatch) 
     assert not supports_int64_atomics(vk_32) and fixed_point_format(vk_32) is FIXED_POINT_INT32
     assert supports_int64_atomics(dx_64) and fixed_point_format(dx_64) is FIXED_POINT_INT64
     assert not supports_int64_atomics(dx_32) and fixed_point_format(dx_32) is FIXED_POINT_INT32
+
+    # Metal reports neither atomic_int64 nor atomic_float through slang-rhi: the fp32
+    # accumulator is chosen by the API name, and int32 wins when both defines are present
+    # (the same precedence as fixed_point.slang, exercised by the suite's fallback sessions).
+    mtl = fake_device("Metal", set())
+    assert not supports_int64_atomics(mtl) and fixed_point_format(mtl) is FIXED_POINT_FP32
+    mtl_both = fake_device("Metal", set(), {"FIXED_POINT_FP32": "1", "FIXED_POINT_INT32": "1"})
+    assert fixed_point_format(mtl_both) is FIXED_POINT_INT32
+    mtl_fp32 = fake_device("Metal", set(), {"FIXED_POINT_FP32": "1"})
+    assert fixed_point_format(mtl_fp32) is FIXED_POINT_FP32
 
     opens: list[dict[str, str] | None] = []
 

@@ -281,6 +281,7 @@ class BundleAdjustment:
             self._dispatch(self.k.linearize, "sfm_linearize", self._threads(self.num_obs),
                            params=s._params.storage, poses=s._poses.storage, points=points.storage,
                            obs_index=s._obs_index.storage, obs_xy=s._obs_xy.storage,
+                           obs_face=s._obs_face.storage, faces=s.faces,
                            image_camera=s._image_camera.storage, free_params=b["free_params"].storage,
                            res=lin.res.storage, jc=lin.jc.storage, jp=lin.jp.storage, cost=lin.cost.storage,
                            pivot=self.pivot, model=s.info.id, free_count=self.free_count, count=self.num_obs)

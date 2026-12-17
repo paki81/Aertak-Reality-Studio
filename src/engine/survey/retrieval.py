@@ -103,12 +103,31 @@ def between(groups: list[list[str]], most: int = MOST_BETWEEN) -> set[tuple[str,
     return out if len(out) <= most else set(sorted(out)[::len(out) // most + 1])
 
 
-def pairs_between(database: Path, names: list[str]) -> tuple[int, set[tuple[str, str]]]:
-    """(groups, pairs): the groups of photos that the matches so far leave apart, and the pairs
-    to try between them; none when all hang together."""
+def tied_pairs(database: Path) -> list[tuple[str, str]]:
+    """The pairs of photos that the matches so far tie together."""
     with Database(database) as db:
         name = {i: n for n, i in db.image_ids().items()}
-        tied = [(name[a], name[b]) for a, b in (divmod(row[0], MAX_IMAGE_ID) for row in db.db.execute(
+        return [(name[a], name[b]) for a, b in (divmod(row[0], MAX_IMAGE_ID) for row in db.db.execute(
             "select pair_id from two_view_geometries where rows >= ?", (TIED,))) if a in name and b in name]
-    groups = apart(names, tied)
-    return len(groups), between(groups) if len(groups) > 1 else set()
+
+
+def pairs_between(database: Path, names: list[str], located: set[str] = frozenset()) -> tuple[int, set[tuple[str, str]]]:
+    """(groups, pairs): the groups of photos that the matches so far leave apart, and the pairs
+    to try between them; none when all hang together. With ``located`` photos, only the groups
+    without any of them count: GPS already says which of the others lie apart."""
+    groups = apart(names, tied_pairs(database))
+    if not located:
+        return len(groups), between(groups) if len(groups) > 1 else set()
+    loose = [g for g in groups if not located.intersection(g)]
+    alone = {n for g in loose for n in g}
+    rest = [n for n in names if n not in alone]
+    return len(loose), between([rest, *loose]) if loose and rest else set()
+
+
+def matched_with(database: Path, names: list[str], these: list[str]) -> list[str]:
+    """``these`` and the photos of ``names`` that the matches tie to them."""
+    some, wanted = set(these), set(these)
+    for a, b in tied_pairs(database):
+        if a in some or b in some:
+            wanted |= {a, b}
+    return [n for n in names if n in wanted]

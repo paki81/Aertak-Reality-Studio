@@ -2,8 +2,7 @@
 
 """Working copies of photos at a reduced size, EXIF kept, in a pool of processes.
 
-Run as ``python -m engine.survey.shrink SIZE LIST`` where LIST holds ``source<TAB>dest`` lines:
-its own process, so decoding never competes with the viewer for the interpreter lock."""
+Run as ``python -m engine.survey.shrink SIZE LIST`` where LIST holds ``source<TAB>dest`` lines: its own process, so decoding never competes with the viewer for the interpreter lock."""
 from __future__ import annotations
 
 import shutil

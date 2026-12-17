@@ -19,10 +19,8 @@ import slangpy as spy
 from engine.backend.compute.algorithms import PrefixScan
 from engine.backend.compute.execution import SCAN_BLOCK_SIZE
 from engine.backend.memory.buffers import ScanResources
-from engine.backend.compute.device import create_slang_session
-from engine.backend.compute.kernels import KernelLibrary
 from engine.backend.compute.passes import ComputePass
-from engine.sfm.precision import real64_defines, scalar64
+from engine.sfm.cube import ROTATIONS
 from engine.sfm.reference import bogus_cameras
 from engine.sfm.state import PARAM_STRIDE, SceneState, _Buffer
 
@@ -57,20 +55,19 @@ def _nd(device, dtype: str, count: int) -> spy.Tensor:
 class Tracks:
     """Keypoints ``keypoints`` (per image (n_i, 2) pixels), verified ``matches`` (E, 2) of global
     keypoint ids with their image pair ``match_pair`` (E,) into ``pair_images`` (M, 2), and image
-    ``sizes`` (N, 2) (height, width), over the cameras and poses of ``state``."""
+    ``sizes`` (N, 2) (height, width), over the cameras and poses of ``state``.
+
+    ``faces``: the face of every keypoint of each image that is a panorama (:mod:`engine.sfm.cube`),
+    None for the others. The kernels then see each face as a view of its own (``view_image``,
+    ``view_face``; ``kp_image`` holds views), posed from its panorama: they need not know."""
 
     def __init__(self, state: SceneState, keypoints, matches, match_pair, pair_images, sizes,
                  max_angle_error: float = math.radians(2.0), min_triangulation_angle: float = math.radians(1.5),
-                 max_reprojection_error: float = 4.0, seed: int = 0) -> None:
+                 max_reprojection_error: float = 4.0, seed: int = 0, faces=None) -> None:
         self.state = state
         self.device = state.device
         self.commands = state.commands
-        # tracks.slang does its real arithmetic in fp64 where the device has it, in df64
-        # emulation otherwise; the emulated path needs its own compile session.
-        defines = real64_defines(state.device)
-        library = state.kernels_library if not defines else KernelLibrary(
-            state.device, create_slang_session(state.device, defines))
-        self.k = TrackKernels(state.commands, library)._k
+        self.k = TrackKernels(state.commands, state.kernels_library)._k
         self.scanner = None
         self.max_angle_error = max_angle_error
         self.min_triangulation_angle = min_triangulation_angle
@@ -96,7 +93,8 @@ class Tracks:
         self.num_edges = len(order)
 
         self.b: dict[str, _Buffer] = {}
-        self._static("kp_image", "uint", self.image_of.astype(np.uint32))
+        self._views_of(faces)
+        self._static("kp_image", "uint", self.view_of.astype(np.uint32))
         self._static("kp_xy", "double", self.xy.reshape(-1))
         self._static("corr_ptr", "uint", self.corr_ptr)
         self._static("corr_target", "uint", target[order].astype(np.uint32))
@@ -111,6 +109,30 @@ class Tracks:
         self.counters = self._new("counters", "uint", 8)
         self._poses = self._params = None
         self._rays_params = None
+
+    def _views_of(self, faces) -> None:
+        """The views of the images: one each, six of a panorama."""
+        self.face_of = self.view_camera = None
+        self.view_image, self.view_of = np.arange(self.num_images), self.image_of
+        if faces is None or all(f is None for f in faces):
+            return
+        count = np.array([1 if f is None else len(ROTATIONS) for f in faces])
+        first = np.concatenate([[0], np.cumsum(count)])
+        self.view_image = np.repeat(np.arange(self.num_images), count)
+        self.view_face = np.arange(first[-1]) - first[self.view_image]
+        self.face_of = np.concatenate([np.zeros(n, np.int64) if f is None else np.asarray(f, np.int64)
+                                       for f, n in zip(faces, np.diff(self.image_offset))])
+        self.view_of = first[self.image_of] + self.face_of
+        self.view_camera = self._static("view_camera", "uint",
+                                        self.state.image_camera[self.view_image].astype(np.uint32))
+
+    def view_poses(self) -> tuple[np.ndarray, np.ndarray]:
+        """cam_from_world rotations and translations of every view."""
+        s = self.state
+        if self.face_of is None:
+            return s.rotations, s.translations
+        turn = ROTATIONS[self.view_face]
+        return turn @ s.rotations[self.view_image], np.einsum("nij,nj->ni", turn, s.translations[self.view_image])
 
     # Buffers ------------------------------------------------------------------------------------
 
@@ -207,7 +229,8 @@ class Tracks:
         """Upload poses, intrinsics and usable images; with ``rays``, recompute the rays if the
         intrinsics changed (lazily, as Keystone)."""
         s = self.state
-        poses = np.concatenate([s.rotations.reshape(-1, 9), s.translations], 1)
+        rotations, translations = self.view_poses()
+        poses = np.concatenate([rotations.reshape(-1, 9), translations], 1)
         if self._poses is None or not np.array_equal(poses, self._poses, equal_nan=True):
             self._static("poses64", "double", poses.reshape(-1))
             self._poses = poses
@@ -216,20 +239,23 @@ class Tracks:
             packed[:, :s.num_params] = s.params
             self._static("params64", "double", packed.reshape(-1))
             self._params = s.params.copy()
-        self._static("usable", "uint", self.usable_images().astype(np.uint32))
+        self._static("usable", "uint", self.usable_images()[self.view_image].astype(np.uint32))
         if rays and (self._rays_params is None or not np.array_equal(self._rays_params, s.params)):
             self.b.setdefault("rays", _Buffer(self.device, "double", self.commands.runtime)).ensure(3 * self.num_keypoints)
             self.b.setdefault("ray_valid", _Buffer(self.device, "uint", self.commands.runtime)).ensure(self.num_keypoints)
             self._run(self.k.computeRays, self.num_keypoints, params=s._params, params64=self.b["params64"],
-                      kp_image=self.b["kp_image"], image_camera=s._image_camera, kp_xy=self.b["kp_xy"],
+                      kp_image=self.b["kp_image"], image_camera=self._view_camera(), kp_xy=self.b["kp_xy"],
                       rays=self.b["rays"], ray_valid=self.b["ray_valid"], model=s.info.id,
                       count=self.num_keypoints)
             self._rays_params = s.params.copy()
         if not (self.max_angle_error <= MAX_ANGLE and RE_MAX_ANGLE_ERROR <= MAX_ANGLE):
             raise ValueError(f"max_angle_error above {MAX_ANGLE} rad")
 
+    def _view_camera(self) -> _Buffer:
+        return self.state._image_camera if self.view_camera is None else self.view_camera
+
     def _cameras(self) -> dict:
-        return dict(params64=self.b["params64"], poses=self.b["poses64"], image_camera=self.state._image_camera,
+        return dict(params64=self.b["params64"], poses=self.b["poses64"], image_camera=self._view_camera(),
                     model=self.state.info.id)
 
     def _views(self) -> dict:
@@ -264,7 +290,7 @@ class Tracks:
                                        set_ptr=ptr, members=members, poses=self.b["poses64"].storage,
                                        rays=self.b["rays"].storage, kp_image=self.b["kp_image"].storage,
                                        set_point=point, set_success=success, inlier=inlier, local_inlier=local,
-                                       max_sq=scalar64(self.device, max_sq), cos2_min=scalar64(self.device, cos2), seed=self.seed, stream=self.stream,
+                                       max_sq=max_sq, cos2_min=cos2, seed=self.seed, stream=self.stream,
                                        groups_x=gx, num_sets=num_sets)
                 self._scan(num_sets, "set_success", "set_rank", TOTAL_A)
                 self._run(self.k.addPoints, num_sets, set_ptr=ptr, members=members, inlier=inlier,
@@ -307,7 +333,7 @@ class Tracks:
         reference once, continues a point of its correspondences or creates one with them."""
         self._sync(rays=True)
         K = self.num_keypoints
-        self._static("selected", "uint", np.asarray(images, bool).astype(np.uint32))
+        self._static("selected", "uint", np.asarray(images, bool)[self.view_image].astype(np.uint32))
         self._reset_counters()
         pending, owner, winner = (self._scratch(n, "uint", K) for n in ("pending", "owner", "winner"))
         size, flag = self._scratch("set_size", "uint", K), self._scratch("set_flag", "uint", K)
@@ -324,7 +350,7 @@ class Tracks:
                           winner=winner, counters=self.counters, count=K, **graph)
                 self._run(self.k.waveContinue, K, poses=self.b["poses64"], rays=self.b["rays"],
                           ray_valid=self.b["ray_valid"], xyz=self.b["xyz"], winner=winner, point_of=self.point_of,
-                          set_size=size, set_flag=flag, counters=self.counters, max_sq=scalar64(self.device, max_sq), count=K, **graph)
+                          set_size=size, set_flag=flag, counters=self.counters, max_sq=max_sq, count=K, **graph)
                 self._scan(K, "set_size", "member_offset", TOTAL_A)
                 self._scan(K, "set_flag", "set_rank_k", TOTAL_B)
                 self._run(self.k.waveFill, K, point_of=self.point_of, set_size=size,
@@ -368,7 +394,7 @@ class Tracks:
                 for p in range(3):
                     self._run(self.k.retriangulateWave, M, matches=self.b["matches"], point_of=self.point_of,
                               xyz=self.b["xyz"], pending=pending, state=state, owner=owner, best=best,
-                              max_sq=scalar64(self.device, RE_MAX_ANGLE_ERROR ** 2), phase=p, count=M, **views)
+                              max_sq=RE_MAX_ANGLE_ERROR ** 2, phase=p, count=M, **views)
                 self._run(self.k.retriangulateResolve, M, matches=self.b["matches"], state=state, owner=owner,
                           best=best, point_of=self.point_of, pending=pending, win=win, counters=self.counters, count=M)
                 self._scan(M, "match_win", "match_rank", TOTAL_B)
@@ -398,7 +424,7 @@ class Tracks:
                 for p in range(3):
                     self._run(self.k.completeOffer, K, frontier=frontier, kp_xy=self.b["kp_xy"],
                               point_of=self.point_of, xyz=self.b["xyz"], best=best,
-                              max_sq=scalar64(self.device, self.max_reprojection_error ** 2), phase=p, count=K,
+                              max_sq=self.max_reprojection_error ** 2, phase=p, count=K,
                               **self._graph(), **self._cameras())
                 self._run(self.k.completeAssign, K, best=best, point_of=self.point_of, frontier=frontier,
                           counters=self.counters, count=K)
@@ -449,7 +475,7 @@ class Tracks:
                           corr_target=self.b["corr_target"], point_of=self.point_of, point_ptr=ptr,
                           observed=observed, length=length, kp_image=self.b["kp_image"], kp_xy=self.b["kp_xy"],
                           xyz=self.b["xyz"], accepted=accepted, first=first, counters=self.counters,
-                          max_sq=scalar64(self.device, self.max_reprojection_error ** 2), capacity=capacity, count=K, **self._cameras())
+                          max_sq=self.max_reprojection_error ** 2, capacity=capacity, count=K, **self._cameras())
                 self._run(self.k.mergeFirst, capacity, accepted=accepted, first=first, counters=self.counters,
                           capacity=capacity)
                 self._run(self.k.mergeChoose, capacity, accepted=accepted, first=first, partner=partner,
@@ -479,7 +505,7 @@ class Tracks:
         self._fill(num_bad, 0, n)
         self._run(self.k.markBad, K, point_of=self.point_of, kp_image=self.b["kp_image"], kp_xy=self.b["kp_xy"],
                   xyz=self.b["xyz"], bad=self._scratch("bad", "uint", K), length=length, num_bad=num_bad,
-                  counters=self.counters, max_sq=scalar64(self.device, max_sq), mode=mode, count=K, **self._cameras())
+                  counters=self.counters, max_sq=max_sq, mode=mode, count=K, **self._cameras())
         self._run(self.k.killPoints, n, length=length, num_bad=num_bad, alive=self.b["alive"],
                   counters=self.counters, mode=0 if mode == 0 else 1, count=n)
         self._run(self.k.removeObservations, K, alive=self.b["alive"], bad=self._scratch("bad", "uint", K),
@@ -499,7 +525,7 @@ class Tracks:
             _, ptr, observed = self._point_lists(n)
             self._run(self.k.angleKill, n, point_ptr=ptr, observed=observed, kp_image=self.b["kp_image"],
                       poses=self.b["poses64"], xyz=self.b["xyz"], alive=self.b["alive"], counters=self.counters,
-                      cos2_min=scalar64(self.device, math.cos(min_angle) ** 2), count=n)
+                      cos2_min=math.cos(min_angle) ** 2, count=n)
             self._run(self.k.removeObservations, K, alive=self.b["alive"], bad=self._scratch("bad", "uint", K),
                       point_of=self.point_of, counters=self.counters, use_bad=0, count_bad=0, count=K)
         return int(self._read_counters()[CHANGED])

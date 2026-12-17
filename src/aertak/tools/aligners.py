@@ -12,6 +12,16 @@ SETTINGS = (
                   "longest number is the frame, the rest names the clip: out_0012 (2).png is frame 12 "
                   "of out_# (2)). Off: the photos are matched in file-name order. Turn it on only when "
                   "the names follow such a pattern."),
+    Setting("panoramas", "360° panoramas", "auto", choices=("auto", "all", "never"), advanced=True,
+            names=("Recognize them", "Every 2:1 photo", "None"),
+            about="Photos from 360° cameras, stitched to one picture twice as wide as high "
+                  "(equirectangular), are recognized by what their file says, or by their edges "
+                  "continuing each other. Choose Every 2:1 photo if yours are not recognized."),
+    Setting("hide_below", "Hide below a 360° camera (degrees)", 0, minimum=0, maximum=60, advanced=True,
+            about="Only for 360° panoramas: how much around straight down is not used, in degrees from "
+                  "the vertical, to leave out the person, pole or drone that carries the camera. 0 uses "
+                  "everything; 30 hides a person holding it overhead. What no other photo shows "
+                  "from the side stays empty in the model."),
     sky.SETTING,
     Setting("cg_precision", "Large-survey solver precision", 1, minimum=1, maximum=3, advanced=True, slider=True,
             names=("Fast", "Balanced", "Precise"),

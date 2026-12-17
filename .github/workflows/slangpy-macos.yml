@@ -1,0 +1,119 @@
+# Builds SlangPy for Apple Silicon from a fixed commit of its main branch, with our patch.
+# Alignment on Metal needs Slang 2026.24 or later, and no SlangPy release has it yet (docs/macos.md).
+# Delete this file when one does. Windows keeps the SlangPy of pyproject.toml.
+name: Build SlangPy for macOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [macos-slangpy]
+    paths: ["patches/**", ".github/workflows/slangpy-macos.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: slangpy-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SLANGPY_COMMIT: 6fdae0319dfefcc3b021e09cfb597872dd876e64
+  SLANGPY_VERSION: 0.44.0.dev0+aertak.1
+
+jobs:
+  wheel:
+    runs-on: avrea-macos-latest-8-vcpu
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: aertak
+      - uses: actions/checkout@v5
+        with:
+          repository: shader-slang/slangpy
+          ref: ${{ env.SLANGPY_COMMIT }}
+          path: slangpy
+          submodules: recursive
+          lfs: true
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Apply our patch
+        working-directory: slangpy
+        run: git apply -v ../aertak/patches/slangpy-metal-imgui-fixes.patch
+
+      - name: Build
+        working-directory: slangpy
+        env:
+          BUILD_RELEASE_WHEEL: "1"
+          SLANGPY_VERSION_OVERRIDE: ${{ env.SLANGPY_VERSION }}
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+          _PYTHON_HOST_PLATFORM: macosx-14.0-arm64
+          ARCHFLAGS: -arch arm64
+        run: python -m pip wheel . --no-deps --verbose --wheel-dir ../wheel
+
+      - name: Install it and check the libraries
+        run: |
+          ls -l wheel
+          shasum -a 256 wheel/*.whl
+          python -m venv venv
+          venv/bin/python -m pip install wheel/*.whl
+          site=$(venv/bin/python -c "import sysconfig; print(sysconfig.get_path('platlib'))")
+          # An unsigned or altered library is killed at load on Apple Silicon.
+          find "$site/slangpy" \( -name '*.dylib' -o -name '*.so' \) -print0 | xargs -0 -n1 codesign --verify --verbose
+          venv/bin/python -c "import slangpy; print(slangpy.__version__, slangpy.SLANG_BUILD_TAG)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: slangpy-macos-arm64-py${{ matrix.python }}
+          path: wheel/*.whl
+          if-no-files-found: error
+
+  # GitHub's Macs have a virtual graphics card, so a pass here does not replace a test on a real one.
+  metal:
+    needs: wheel
+    runs-on: avrea-macos-latest-8-vcpu
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: refs/pull/12/head
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - uses: actions/download-artifact@v4
+        with:
+          name: slangpy-macos-arm64-py3.11
+          path: wheel
+      - name: Install
+        run: |
+          python - <<'PY' > needs.txt
+          import tomllib
+          project = tomllib.load(open("pyproject.toml", "rb"))["project"]
+          needs = project["dependencies"] + project["optional-dependencies"]["dev"]
+          print("\n".join(n for n in needs if not n.startswith("slangpy")))
+          PY
+          python -m pip install -r needs.txt wheel/*.whl
+          python -m pip install --no-deps -e .
+      - name: Apple's shader compiler
+        run: |
+          xcodebuild -version
+          xcrun metal --version || { xcodebuild -downloadComponent MetalToolchain; xcrun metal --version; }
+      - name: Graphics card
+        run: |
+          python - <<'PY'
+          import slangpy as spy
+          device = spy.Device(type=spy.DeviceType.metal)
+          print(device.info.adapter_name, device.features)
+          PY
+      - name: Alignment tests
+        env:
+          AERTAK_HOME: ${{ runner.temp }}/aertak
+          AERTAK_FEEDBACK_URL: http://127.0.0.1:9/none
+        run: python -m pytest -v --require-backends metal tests/test_df64.py tests/test_sfm_bundle.py tests/test_sfm_tracks.py tests/test_sfm_correspondences.py

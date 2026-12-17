@@ -15,6 +15,7 @@ from typing import Callable
 import numpy as np
 
 from engine import computer
+from engine.sfm.cube import CUBE
 from engine.sfm.gpu import Gpu
 from engine.survey import colmap_io as io
 from engine.survey.photos import Photo
@@ -66,7 +67,7 @@ class Aligner:
 
     def start_from_matches(self, names: list[str], gps: dict[str, np.ndarray] | None = None):
         """(names, rotations, centres) of the photos a global start reaches from the matches
-        alone (:mod:`engine.sfm.mapper`); centres from ``gps`` when given."""
+        alone (:mod:`engine.sfm.mapper`); centres from ``gps`` when given (NaN for a photo without)."""
         from engine.sfm import mapper
         from engine.sfm import survey as S
         out = self.work / "start"
@@ -81,7 +82,7 @@ class Aligner:
         for guess, found in sv.focals:
             self.log(f"focal length not recorded: {found:,.0f} px from the matches (the usual guess is {guess:,.0f})")
         where = None if gps is None else np.array([gps[name] for name in sv.names], float)
-        rot, pos, ok = mapper.start(sv, where, self.log, self._stop.is_set)
+        rot, pos, ok = mapper.start(sv, where, self.log, self._stop.is_set, self.gpu)
         shutil.rmtree(out, ignore_errors=True)
         if ok.sum() < 3:
             raise AlignError("the matches do not join enough photos")
@@ -109,8 +110,9 @@ class Aligner:
             error = float(z["error"])
             if not error <= MAX_ERROR:
                 raise AlignError(f"the photos do not fit together ({error:.1f} px)")
-            cams = [(c + 1, FULL_OPENCV if len(p) == 12 else OPENCV, w, h, tuple(p)) for c, (p, (w, h))
-                    in enumerate(zip(np.asarray(z["params"]).tolist(), np.asarray(z["sizes"]).tolist()))]
+            cams = [(c + 1, CUBE, w, h, tuple(p[:8])) if cube else
+                    (c + 1, FULL_OPENCV if len(p) == 12 else OPENCV, w, h, tuple(p)) for c, (p, (w, h), cube)
+                    in enumerate(zip(np.asarray(z["params"]).tolist(), np.asarray(z["sizes"]).tolist(), z["cubes"]))]
             got = [str(n) for n in z["names"]]
             io.write_model(io.Model(names=got, image_ids=[ids[n] for n in got],
                                     camera_ids=[int(c) + 1 for c in z["camera"]],

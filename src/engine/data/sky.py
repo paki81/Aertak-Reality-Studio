@@ -14,6 +14,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from engine.sfm import cube
+
 SIDE = 384
 SKY = 1
 STEPS = 12.0  # int8 steps per unit of logit.
@@ -23,6 +25,7 @@ GREY = 3.0  # Mean difference between colour channels below which a photo is gre
 HORIZON = 3.0  # Degrees below the horizon at which sky can still show, for a tilted frame.
 STEEP = -55.0  # A gimbal pitch from which no horizon is in view.
 IGNORED, SKY_ALPHA = 0, 128  # A target's alpha where nothing is learned, and where the sky is.
+UP, DOWN = cube.FACES.index("up"), cube.FACES.index("down")
 MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 STD = np.array([0.229, 0.224, 0.225], np.float32)
 UPRIGHT = {3: 2, 6: 3, 8: 1}  # EXIF orientation -> quarter turns (np.rot90) to upright.
@@ -47,8 +50,9 @@ def above_horizon(camera, up, side: int = SIDE) -> np.ndarray:
     return height >= np.sin(np.radians(-HORIZON))
 
 
-def supported(sure: np.ndarray, allowed: np.ndarray | None = None) -> np.ndarray | None:
-    """``sure`` without the patches that cannot be sky; None when none is left."""
+def supported(sure: np.ndarray, allowed: np.ndarray | None = None, overhead: bool = False) -> np.ndarray | None:
+    """``sure`` without the patches that cannot be sky; None when none is left. ``overhead``: the
+    photo looks straight up, so it may be all sky, or sky in the middle only."""
     sky = sure > 0
     if allowed is not None:
         sky &= allowed
@@ -56,10 +60,10 @@ def supported(sure: np.ndarray, allowed: np.ndarray | None = None) -> np.ndarray
     h, w = sky.shape
     for k in range(1, count):
         x, y, cw, ch, area = stats[k]
-        inside = x > 0 and y > 0 and x + cw < w and y + ch < h
+        inside = not overhead and x > 0 and y > 0 and x + cw < w and y + ch < h
         if inside or area < LEAST * sky.size:
             sky[labels == k] = False
-    if not sky.any() or sky.mean() > MOST:
+    if not sky.any() or (sky.mean() > MOST and not overhead):
         return None
     return np.where(sky, np.maximum(sure, 1), np.minimum(sure, 0)).astype(np.int8)
 
@@ -117,7 +121,8 @@ class SkyFinder:
         with self._lock:
             self._session = None
 
-    def find(self, rgb: np.ndarray, turns: int = 0, allowed: np.ndarray | None = None) -> np.ndarray | None:
+    def find(self, rgb: np.ndarray, turns: int = 0, allowed: np.ndarray | None = None,
+             overhead: bool = False) -> np.ndarray | None:
         """The sky of a photo (uint8 RGB), as a map of how sure it is; None without sky."""
         small = cv2.resize(rgb, (SIDE, SIDE), interpolation=cv2.INTER_AREA)
         spread = small.max(axis=2).astype(np.float32) - small.min(axis=2)
@@ -132,7 +137,12 @@ class SkyFinder:
             logits = self._session.run(None, {"input": x.transpose(2, 0, 1)[None]})[0][0]
         sure = logits[SKY] - np.delete(logits, SKY, axis=0).max(axis=0)
         sure = np.clip(np.rint(np.rot90(sure, -turns) * STEPS), -127, 127).astype(np.int8)
-        return supported(sure, allowed)
+        return supported(sure, allowed, overhead)
+
+    def of_sheet(self, path: Path) -> list[np.ndarray | None]:
+        """The sky of each face of a panorama's sheet, with its margin; none is looked for below."""
+        return [None if k == DOWN else self.find(face[..., ::-1], overhead=k == UP)
+                for k, face in enumerate(cube.tiles(cube.read(path)))]
 
     def of_file(self, path: Path, pitch: float | None = None) -> np.ndarray | None:
         """The sky of a photo as stored (before its EXIF rotation)."""
@@ -175,7 +185,7 @@ class SkyTargets:
             if self.up is not None:
                 turns, allowed = quarter_turns(camera, self.up), above_horizon(camera, self.up)
             try:
-                sure = self.finder.find(rgb, turns, allowed)
+                sure = self.finder.find(rgb, turns, allowed, cube.split_name(name)[1] == UP)
             except Exception as error:  # noqa: BLE001 - a network that fails only means no masks
                 if not self.failed:
                     print(f"[sky] the sky could not be masked: {error}", flush=True)

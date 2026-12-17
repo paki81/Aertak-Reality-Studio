@@ -3,15 +3,16 @@
 """Matching and two-view geometry on the GPU (``shaders/sfm/match.slang``) with COLMAP's
 settings: nearest neighbours of SIFT descriptors with the ratio test (0.8), distance (0.7) and
 cross check, then per pair RANSAC for F and H (4 px, confidence 0.999) and COLMAP's choice of
-configuration. Without a focal length prior on the GPU the epipolar model is F, not E.
+configuration. Pairs with a panorama are verified on the directions of their points, in the same way
+(the shader's SFM_RAYS). Without a focal length prior on the GPU the epipolar model is F, not E.
 The nearest neighbours run where they are fastest on this computer, timed once per GPU: on the
 GPU with DP4A or with the bytes multiplied by hand (some drivers emulate DP4A slowly), or on the
 CPU (numpy); all three give the same matches."""
 from __future__ import annotations
 
 import time
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from itertools import repeat
 
 import numpy as np
 import slangpy as spy
@@ -21,8 +22,10 @@ from engine.backend.compute.device import create_slang_session
 from engine.sfm.precision import real64_defines
 from engine.backend.compute.kernels import KernelLibrary
 from engine.backend.compute.passes import ComputePass
+from engine.sfm import cube
 from engine.sfm.features import Features
 from engine.sfm.state import _Buffer
+from engine.sfm.workers import count, processes
 
 _SHADER = "sfm/match.slang"
 ROWS = 64
@@ -33,7 +36,7 @@ DEGENERATE, UNCALIBRATED, PLANAR_OR_PANORAMIC = 1, 3, 6
 NONE = 0xFFFFFFFF
 DIST_NORM = np.float32(1.0 / (512.0 * 512.0))  # As the shader: descriptors have norm 512.
 CPU_ROWS = 4096  # Rows of the score matrix at once on the CPU.
-CPU_PAIRS = 2  # Pairs matched at once on the CPU.
+CPU_WORKERS = 8  # Processes that match on the CPU: more only wait for the memory.
 DP4A, BYTES, CPU = "dp4a", "bytes", "cpu"
 _ROUTE: dict[tuple, str] = {}  # (adapter, backend) -> where the nearest neighbours are fastest
 
@@ -67,6 +70,19 @@ def _normaliser(width: float, height: float) -> np.ndarray:
     """T with T @ (x, y, 1) the normalised point: (x - centre) * 2 / max(width, height)."""
     s = 2.0 / max(width, height)
     return np.array([[s, 0, -0.5 * width * s], [0, s, -0.5 * height * s], [0, 0, 1.0]])
+
+
+def directions(keypoints: np.ndarray, width: float, height: float, sheet: bool) -> np.ndarray:
+    """The shader's points (n, 4) with SFM_RAYS: the directions of a panorama's keypoints, on its
+    ``sheet``, or an ordinary photo's normalised points."""
+    if sheet:
+        tile = int(height) // cube.ROWS
+        focal = cube.focal_of(tile)
+        ways = cube.rays(*cube.from_sheet(keypoints[:, :2], tile), tile, focal)
+        return np.column_stack([ways, np.full(len(ways), 1.0 / focal)])
+    s = 2.0 / max(width, height)
+    xy = (keypoints[:, :2].astype(np.float64) - [0.5 * width, 0.5 * height]) * s
+    return np.column_stack([xy, np.ones(len(xy)), np.full(len(xy), -s)])
 
 
 def nearest_cpu(query: np.ndarray, train: np.ndarray, max_ratio: float, max_distance: float) -> np.ndarray:
@@ -122,6 +138,7 @@ class Matcher:
         defines = real64_defines(device)
         library = KernelLibrary(device, create_slang_session(device, defines)) if defines else kernels
         self.k = MatchKernels(commands, library)._k
+        self._defines, self._verify_rays, self._workers = defines, None, None
         key = (device.info.adapter_name, str(device.info.type))
         if _ROUTE.get(key) != DP4A:
             by_hand = KernelLibrary(device, create_slang_session(device, {**defines, "SFM_BYTE_DOT": "1"}))
@@ -135,25 +152,55 @@ class Matcher:
         self.route = _ROUTE[key]
         self.b = {name: _Buffer(device, dtype, commands.runtime) for name, dtype in (
             ("best", "uint"), ("pairs", "uint4"), ("place", "uint"), ("matches", "uint2"), ("counts", "uint"),
-            ("kp", "float2"), ("verify_pairs", "uint4"), ("norms", "float4"), ("scales", "float2"), ("results", "float"), ("flags", "uint"), ("keys", "uint"))}
+            ("kp", "float2"), ("rays", "float4"), ("verify_pairs", "uint4"), ("norms", "float4"), ("scales", "float2"), ("results", "float"), ("flags", "uint"), ("keys", "uint"))}
 
     def match(self, features: list[Features], sizes: np.ndarray, pairs: np.ndarray,
-              keys: np.ndarray | None = None) -> list[PairResult]:
+              keys: np.ndarray | None = None, sheets: np.ndarray | None = None) -> list[PairResult]:
         """Every pair (i, j) of ``pairs`` of the images with these features and (width, height).
-        ``keys``: a number per pair that seeds its RANSAC (default: its index)."""
-        counts = np.array([len(f.keypoints) for f in features], np.int64)
-        kp_offset = np.concatenate([[0], np.cumsum(counts)])
-        self.b["kp"].write(np.concatenate([f.keypoints[:, :2] for f in features] or [np.zeros((0, 2))])
-                           .astype(np.float32).reshape(-1, 2))
-        out = []
+        ``keys``: a number per pair that seeds its RANSAC (default: its index). ``sheets``: which
+        images are sheets of a panorama (:mod:`engine.sfm.cube`)."""
         pairs = np.asarray(pairs, np.int64).reshape(-1, 2)
         keys = np.arange(len(pairs)) if keys is None else np.asarray(keys)
-        for start in range(0, len(pairs), BLOCK):
-            out += self._block(features, counts, kp_offset, np.asarray(sizes, float), pairs[start:start + BLOCK],
-                               keys[start:start + BLOCK])
+        sizes = np.asarray(sizes, float)
+        if sheets is None or not np.any(sheets):
+            return self._match(features, sizes, pairs, keys, None)
+        sheets = np.asarray(sheets, bool)
+        with_rays = sheets[pairs].any(1)
+        out: list[PairResult | None] = [None] * len(pairs)
+        for rays in (False, True):
+            some = np.flatnonzero(with_rays == rays)
+            for k, result in zip(some, self._match(features, sizes, pairs[some], keys[some],
+                                                   sheets if rays else None)):
+                out[k] = result
         return out
 
-    def _block(self, features, counts, kp_offset, sizes, pairs, keys) -> list[PairResult]:
+    def _match(self, features: list[Features], sizes: np.ndarray, pairs: np.ndarray, keys: np.ndarray,
+               sheets: np.ndarray | None) -> list[PairResult]:
+        if not len(pairs):
+            return []
+        counts = np.array([len(f.keypoints) for f in features], np.int64)
+        kp_offset = np.concatenate([[0], np.cumsum(counts)])
+        if sheets is None:
+            self.b["kp"].write(np.concatenate([f.keypoints[:, :2] for f in features] or [np.zeros((0, 2))])
+                               .astype(np.float32).reshape(-1, 2))
+        else:
+            self.b["rays"].write(np.concatenate([directions(f.keypoints, *size, sheet) for f, size, sheet
+                                                 in zip(features, sizes, sheets)]).astype(np.float32))
+        out = []
+        for start in range(0, len(pairs), BLOCK):
+            out += self._block(features, counts, kp_offset, sizes, pairs[start:start + BLOCK],
+                               keys[start:start + BLOCK], sheets)
+        return out
+
+    def _verifier(self, rays: bool):
+        if not rays:
+            return self.k.verify
+        if self._verify_rays is None:
+            session = create_slang_session(self.device, {**self._defines, "SFM_RAYS": "1"})
+            self._verify_rays = KernelLibrary(self.device, session).kernel(_SHADER, "verify")
+        return self._verify_rays
+
+    def _block(self, features, counts, kp_offset, sizes, pairs, keys, sheets=None) -> list[PairResult]:
         o, b, k = self.options, self.b, self.k
         P = len(pairs)
         n, m = counts[pairs[:, 0]], counts[pairs[:, 1]]
@@ -186,6 +233,9 @@ class Matcher:
         b["results"].ensure(20 * P)
         ta = np.stack([_normaliser(*sizes[i]) for i in pairs[:, 0]]) if P else np.zeros((0, 3, 3))
         tb = np.stack([_normaliser(*sizes[j]) for j in pairs[:, 1]]) if P else np.zeros((0, 3, 3))
+        if sheets is not None:  # A panorama's points are directions already.
+            ta[sheets[pairs[:, 0]]] = tb[sheets[pairs[:, 1]]] = np.eye(3)
+        verify = self._verifier(sheets is not None)
         centre = np.concatenate([sizes[pairs[:, 0]] / 2, sizes[pairs[:, 1]] / 2], 1)
         b["norms"].write(centre.astype(np.float32))
         b["scales"].write(np.stack([ta[:, 0, 0], tb[:, 0, 0]], 1).astype(np.float32))
@@ -195,8 +245,8 @@ class Matcher:
         with self.commands.recording("sfm_verify"):
             self._cross(P, mode=1)
             for first in range(0, P, 65535):
-                self.commands.dispatch(k.verify, "sfm_verify", thread_count=[min(P - first, 65535) * VERIFY_GROUP, 1, 1],
-                                       kp=b["kp"].storage, matches=b["matches"].storage, pairs=b["verify_pairs"].storage,
+                self.commands.dispatch(verify, "sfm_verify", thread_count=[min(P - first, 65535) * VERIFY_GROUP, 1, 1],
+                                       kp=b["kp" if sheets is None else "rays"].storage, matches=b["matches"].storage, pairs=b["verify_pairs"].storage,
                                        norms=b["norms"].storage, scales=b["scales"].storage, counts=b["counts"].storage,
                                        keys=b["keys"].storage, results=b["results"].storage, flags=b["flags"].storage, first=first,
                                        max_error=float(o.max_error), min_inliers=int(o.min_inliers), seed=int(o.seed))
@@ -215,12 +265,20 @@ class Matcher:
         o = self.options
         host = {i: features[i].read_descriptors() for i in np.unique(pairs)}
 
-        def both(pair):
-            a, b = host[pair[0]], host[pair[1]]
-            return np.concatenate([nearest_cpu(a, b, o.max_ratio, o.max_distance),
-                                   nearest_cpu(b, a, o.max_ratio, o.max_distance)])
-        with ThreadPoolExecutor(CPU_PAIRS) as pool:
-            return np.concatenate([np.zeros(0, np.uint32), *pool.map(both, pairs)])
+        ways = [way for i, j in pairs for way in ((i, j), (j, i))]
+        if len(ways) < 4 * CPU_WORKERS and self._workers is None:  # Not worth starting them.
+            run = map
+        else:
+            self._workers = self._workers or processes(count(CPU_WORKERS))
+            run = self._workers.map
+        return np.concatenate([np.zeros(0, np.uint32), *run(
+            nearest_cpu, [host[i] for i, _ in ways], [host[j] for _, j in ways],
+            repeat(o.max_ratio), repeat(o.max_distance))])
+
+    def close(self) -> None:
+        if self._workers is not None:
+            self._workers.shutdown()
+            self._workers = None
 
     def _cross(self, P: int, mode: int) -> None:
         b = self.b

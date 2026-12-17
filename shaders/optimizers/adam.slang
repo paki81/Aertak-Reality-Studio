@@ -111,7 +111,18 @@ void adamStep(
                 || any(isnan(g_rot)) || any(isinf(g_rot))
                 || isnan(g_op) || isinf(g_op)
                 || any(isnan(g_color)) || any(isinf(g_color));
-    if (any_bad) return;
+    if (any_bad)
+    {
+        // The update is skipped, but the bad gradients must not survive: they are
+        // atomically accumulated floats now, so a NaN left behind would poison this
+        // splat forever (with integer fixed-point a NaN could not exist at all).
+        grad_mean_x[idx] = fixed_t(0); grad_mean_y[idx] = fixed_t(0); grad_mean_z[idx] = fixed_t(0);
+        grad_log_scale_x[idx] = fixed_t(0); grad_log_scale_y[idx] = fixed_t(0); grad_log_scale_z[idx] = fixed_t(0);
+        grad_rot_w[idx] = fixed_t(0); grad_rot_x[idx] = fixed_t(0); grad_rot_y[idx] = fixed_t(0); grad_rot_z[idx] = fixed_t(0);
+        grad_opacity[idx] = fixed_t(0);
+        grad_color_r[idx] = fixed_t(0); grad_color_g[idx] = fixed_t(0); grad_color_b[idx] = fixed_t(0);
+        return;
+    }
 
     Gaussian3D g = gaussians[idx];
     AdamMoments s = loadAdamMoments(adam_state[idx]);

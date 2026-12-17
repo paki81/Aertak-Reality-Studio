@@ -118,6 +118,7 @@ class SceneState:
         self._image_camera = _Buffer(device, "uint", self.commands.runtime)
         self._obs_index = _Buffer(device, "uint", self.commands.runtime)
         self._obs_xy = _Buffer(device, "float2", self.commands.runtime)
+        self._obs_face = _Buffer(device, "uint", self.commands.runtime)
         self._residual = _Buffer(device, "float2", self.commands.runtime)
         self._valid = _Buffer(device, "uint", self.commands.runtime)
         self._j_camera = _Buffer(device, "float", self.commands.runtime)
@@ -185,7 +186,9 @@ class SceneState:
         pairs = self._points.read(np.float32, 6 * self.num_points).reshape(-1, 6).astype(np.float64)
         return pairs[:, :3] + pairs[:, 3:] + self.origin
 
-    def set_observations(self, obs_image: np.ndarray, obs_point: np.ndarray, obs_xy: np.ndarray) -> None:
+    def set_observations(self, obs_image: np.ndarray, obs_point: np.ndarray, obs_xy: np.ndarray,
+                         obs_face: np.ndarray | None = None) -> None:
+        """``obs_face``: the face of each observation (:mod:`engine.sfm.cube`), in scenes with panoramas."""
         self.obs_image = np.asarray(obs_image, dtype=np.int64)
         self.obs_point = np.asarray(obs_point, dtype=np.int64)
         self.obs_xy = np.asarray(obs_xy, dtype=np.float64)
@@ -193,10 +196,13 @@ class SceneState:
         self.num_observations = len(index)
         self._obs_index.write(index.reshape(-1))
         self._obs_xy.write(np.asarray(obs_xy, dtype=np.float32).reshape(-1, 2))
+        self.faces = 0 if obs_face is None else 1
+        self._obs_face.write(np.zeros(1, np.uint32) if obs_face is None else np.asarray(obs_face, np.uint32))
 
     def _scene(self) -> dict:
         return dict(params=self._params.storage, poses=self._poses.storage, points=self._points.storage,
                     obs_index=self._obs_index.storage, obs_xy=self._obs_xy.storage,
+                    obs_face=self._obs_face.storage, faces=self.faces,
                     image_camera=self._image_camera.storage, model=self.info.id,
                     count=self.num_observations)
 

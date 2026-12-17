@@ -201,6 +201,17 @@ float3 loadPair(StructuredBuffer<float> buffer, uint base, out float3 lo)
     return float3(buffer[base], buffer[base + 1], buffer[base + 2]);
 }
 
+// A panorama has one pose and six faces: the rotation from its frame to each (engine.sfm.cube holds
+// the same table). Other photos are all face 0, and their scenes have no faces buffer (faces = 0).
+static const float3x3 FACES[6] = {
+    float3x3(1, 0, 0, 0, 1, 0, 0, 0, 1),
+    float3x3(0, 0, -1, 0, 1, 0, 1, 0, 0),
+    float3x3(-1, 0, 0, 0, 1, 0, 0, 0, -1),
+    float3x3(0, 0, 1, 0, 1, 0, -1, 0, 0),
+    float3x3(1, 0, 0, 0, 0, 1, 0, -1, 0),
+    float3x3(1, 0, 0, 0, 0, -1, 0, 1, 0)
+};
+
 float3x3 skew(float3 v)
 {
     return float3x3(0.0, -v.z, v.y, v.z, 0.0, -v.x, -v.y, v.x, 0.0);
@@ -217,8 +228,8 @@ struct Observation
 
 Observation observe(StructuredBuffer<float> params, StructuredBuffer<float> poses,
                     StructuredBuffer<float> points, StructuredBuffer<uint> obs_index,
-                    StructuredBuffer<float2> obs_xy, StructuredBuffer<uint> image_camera,
-                    uint model, uint o)
+                    StructuredBuffer<float2> obs_xy, StructuredBuffer<uint> obs_face,
+                    StructuredBuffer<uint> image_camera, uint faces, uint model, uint o)
 {
     uint image = obs_index[2 * o], point = obs_index[2 * o + 1];
     Observation ob;
@@ -230,7 +241,12 @@ Observation observe(StructuredBuffer<float> params, StructuredBuffer<float> pose
     float3 p = mul(ob.rotation, rel);
     ob.lever = mul(ob.rotation, x_hi);
     Lens lens = loadLens(params, image_camera[image], model);
+    uint face = faces != 0u ? obs_face[o] : 0u;
+    if (face != 0u)
+        p = mul(FACES[face], p);
     ob.projection = project(lens, model, p);
+    if (face != 0u)  // Back to the photo's frame: every derivative below starts from dp.
+        ob.projection.dp = mul(ob.projection.dp, FACES[face]);
     ob.valid = ob.projection.valid;
     ob.residual = ob.valid ? ob.projection.fm + (lens.c - obs_xy[o]) : float2(0.0);
     return ob;
@@ -245,15 +261,17 @@ void residuals(
     StructuredBuffer<float> points,
     StructuredBuffer<uint> obs_index,
     StructuredBuffer<float2> obs_xy,
+    StructuredBuffer<uint> obs_face,
     StructuredBuffer<uint> image_camera,
     RWStructuredBuffer<float2> residual,
     RWStructuredBuffer<uint> valid,
+    uniform uint faces,
     uniform uint model,
     uniform uint count)
 {
     uint o = tid.x;
     if (o >= count) return;
-    Observation ob = observe(params, poses, points, obs_index, obs_xy, image_camera, model, o);
+    Observation ob = observe(params, poses, points, obs_index, obs_xy, obs_face, image_camera, faces, model, o);
     residual[o] = ob.residual;
     valid[o] = ob.valid ? 1u : 0u;
 }
@@ -268,17 +286,19 @@ void jacobians(
     StructuredBuffer<float> points,
     StructuredBuffer<uint> obs_index,
     StructuredBuffer<float2> obs_xy,
+    StructuredBuffer<uint> obs_face,
     StructuredBuffer<uint> image_camera,
     RWStructuredBuffer<float2> residual,
     RWStructuredBuffer<uint> valid,
     RWStructuredBuffer<float> j_camera,
     RWStructuredBuffer<float> j_point,
+    uniform uint faces,
     uniform uint model,
     uniform uint count)
 {
     uint o = tid.x;
     if (o >= count) return;
-    Observation ob = observe(params, poses, points, obs_index, obs_xy, image_camera, model, o);
+    Observation ob = observe(params, poses, points, obs_index, obs_xy, obs_face, image_camera, faces, model, o);
     residual[o] = ob.residual;
     valid[o] = ob.valid ? 1u : 0u;
 

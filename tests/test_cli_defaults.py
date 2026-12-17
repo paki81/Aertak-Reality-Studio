@@ -149,6 +149,8 @@ EXPECTED_DEFAULTS = {
     "survey_video_stride": 2,
     "survey_exclude": [],
     "survey_aligner": "gps",
+    "survey_panoramas": "auto",
+    "survey_hide_below": 0.0,
     # Evaluation and profiling are opt-in.
     "run_report": False,
     "save_test_renders": False,

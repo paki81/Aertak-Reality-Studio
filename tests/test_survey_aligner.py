@@ -43,7 +43,7 @@ def _engine(tmp_path, monkeypatch, refine):
     e = SurveyEngine([tmp_path], tmp_path / "out", SurveyOptions(), log.append)
     p = _photo()
     e.photos.photos, e.photos.look = {p.name: p}, {p.name: np.zeros(2)}
-    e.frame = type("Frame", (), {"zone": 32})()
+    e.frame = type("Frame", (), {"zone": 32, "local": False})()
     monkeypatch.setattr(e.adjuster, "refine", refine)
     return e, log
 

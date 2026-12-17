@@ -75,10 +75,25 @@ for an exact solve on the GPU: higher is slower and places weakly linked photos 
 Training again adds a model (GS 2, GS 3...) to the chunk and never replaces one.
 Older `.perfgs` projects and survey folders open with **Open...**.
 
+## 360° photos
+
+Photos from 360° cameras work like any others, alone or mixed with ordinary ones, with or without GPS. Export
+them from the camera's software as stitched equirectangular pictures, twice as wide as high. They are
+recognized by themselves; if yours are not, set **360° panoramas** to **Every 2:1 photo** in the alignment
+step's advanced settings. Two raw fisheye circles side by side are not supported.
+
+**Hide below a 360° camera** leaves out the person, pole or drone under the camera: 30 degrees hides a person who
+holds it overhead. The ground there comes from the other panoramas; where none shows it from the side, as under a
+drone that hardly moved, the model and the orthophoto have a hole.
+
 ## Photos without GPS
 
-They are aligned from the matches alone, and the orthophoto and the surface model are made as usual, but
-**not georeferenced**:
+**When only some lack it**, nothing needs to be set. The photos with GPS (at least 3) place the survey on the map,
+and the others are placed by what they share with them, so the results are georeferenced as usual. A photo without
+GPS that shows nothing the others show cannot be placed.
+
+**When none has it**, they are aligned from the matches alone, and the orthophoto and the surface model are made
+as usual, but **not georeferenced**:
 
 - Up comes from the cameras, taken as held level (not rolled to one side). North is not known: the top of the
   picture is an arbitrary direction.

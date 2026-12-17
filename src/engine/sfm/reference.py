@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from engine.sfm.cube import ROTATIONS
+
 
 @dataclass(frozen=True)
 class Model:
@@ -98,14 +100,20 @@ def skew(v: np.ndarray) -> np.ndarray:
 
 
 def residuals(name, params, rotations, translations, points, image_camera, obs_image, obs_point, obs_xy,
-              jacobians=False):
+              jacobians=False, obs_face=None):
     """Keystone's reprojection residuals (projected - observed, zero where invalid) of
     cam_from_world poses (R, t), and with ``jacobians`` d residual / (w, t, params) (O, 2, 6 + P)
-    for the left update exp(w) R, and d residual / point (O, 2, 3)."""
+    for the left update exp(w) R, and d residual / point (O, 2, 3). ``obs_face``: the face of each
+    observation of a panorama (:mod:`engine.sfm.cube`)."""
     r = rotations[obs_image]
     rotated = np.einsum("nij,nj->ni", r, points[obs_point])
     camera = rotated + translations[obs_image]
+    turn = None if obs_face is None else ROTATIONS[np.asarray(obs_face)]
+    if turn is not None:
+        camera = np.einsum("nij,nj->ni", turn, camera)
     pixels, valid, d_point, d_params = project(name, params[image_camera[obs_image]], camera)
+    if turn is not None:
+        d_point = d_point @ turn
     res = np.where(valid[:, None], pixels - obs_xy, 0.0)
     if not jacobians:
         return res, valid
@@ -166,8 +174,8 @@ class Problem:
     observations sorted by point."""
 
     def __init__(self, model, params, image_camera, obs_image, obs_point, obs_xy, free_params,
-                 constant_pose, fixed_translation=(), constant_camera=None):
-        self.model = model
+                 constant_pose, fixed_translation=(), constant_camera=None, obs_face=None):
+        self.model, self.obs_face = model, obs_face
         self.image_camera = np.asarray(image_camera)
         self.obs_image, self.obs_point = np.asarray(obs_image), np.asarray(obs_point)
         self.obs_xy = np.asarray(obs_xy, dtype=np.float64)
@@ -204,7 +212,7 @@ class Problem:
     def evaluate(self, values, jacobians=False):
         rotations, translations, params, points = values
         out = residuals(self.model, params, rotations, translations, points, self.image_camera, self.obs_image,
-                        self.obs_point, self.obs_xy, jacobians)
+                        self.obs_point, self.obs_xy, jacobians, self.obs_face)
         squared = (out[0] ** 2).sum(-1)
         cost = float((np.sqrt(1 + squared) - 1).sum())
         if not jacobians:
@@ -334,11 +342,11 @@ class Problem:
 
 def bundle_adjust(model, params, image_camera, rotations, translations, points, obs_image, obs_point, obs_xy,
                   free_params, constant_pose, fixed_translation=(), constant_camera=None, max_iterations=100,
-                  function_tolerance=1e-6, gradient_tolerance=1e-4):
+                  function_tolerance=1e-6, gradient_tolerance=1e-4, obs_face=None):
     """keystone_sfm.gpu.bundle.bundle_adjust with its dense direct solve. Returns the adjusted
     (rotations, translations, params, points) and a summary."""
     problem = Problem(model, params, image_camera, obs_image, obs_point, obs_xy, free_params, constant_pose,
-                      fixed_translation, constant_camera)
+                      fixed_translation, constant_camera, obs_face)
     values = (np.asarray(rotations, float), np.asarray(translations, float), np.asarray(params, float),
               np.asarray(points, float))
     cost, res, j_camera, j_point = problem.evaluate(values, True)

@@ -98,7 +98,7 @@ def transformed(model: Model, s: float, r: np.ndarray, t: np.ndarray) -> Model:
                  colours=model.colours, cameras_bin=model.cameras_bin)
 
 
-CAMERA_PARAMS = {0: 3, 1: 4, 2: 4, 3: 5, 4: 8, 5: 8, 6: 12, 7: 5, 8: 4, 9: 5, 10: 12}
+CAMERA_PARAMS = {0: 3, 1: 4, 2: 4, 3: 5, 4: 8, 5: 8, 6: 12, 7: 5, 8: 4, 9: 5, 10: 12, 1000: 8}  # 1000: a panorama's face, engine.sfm.cube.CUBE
 
 
 def read_cameras(blob: bytes) -> list[tuple[int, int, int, int, tuple[float, ...]]]:

@@ -89,7 +89,8 @@ class SlangAdjuster:
         matches = np.concatenate([m + offsets[[i, j]] for i, j, m in verified]) if verified \
             else np.zeros((0, 2), np.int64)
         match_pair = np.repeat(np.arange(len(verified)), [len(m) for *_, m in verified])
-        tracks = Tracks(self.state, keypoints, matches, match_pair, pair_images, scene["sizes"])
+        tracks = Tracks(self.state, keypoints, matches, match_pair, pair_images, scene["sizes"],
+                        faces=scene["faces"])
         configure(tracks, self._options(opts))
         return tracks
 
@@ -114,6 +115,7 @@ class SlangAdjuster:
             if centre and lens and k.shape[1] == 8:
                 k = np.hstack([k, np.zeros((len(k), 4))])
             tracks = self.build(sv.scene(photos, chosen, r, p, k, cams), opts)
+            lens = lens and not sv.cubes[used].all()  # Panoramas have no lens to refine.
             if not refine(tracks, lens, lens and centre, lens, self._options(opts), S.RATIONAL_TERMS):
                 raise RuntimeError("no points left after the adjustment")
             s = tracks.state

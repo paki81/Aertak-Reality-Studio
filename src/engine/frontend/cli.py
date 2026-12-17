@@ -279,6 +279,12 @@ def build_parser() -> argparse.ArgumentParser:
                         help="keep every Nth frame of video-frame streams")
     survey.add_argument("--survey-exclude", action="append", default=[], metavar="FOLDER",
                         help="leave out subfolders with this name (glob, repeatable)")
+    survey.add_argument("--survey-panoramas", choices=("auto", "all", "never"), default="auto",
+                        help="360 degree panoramas (equirectangular): recognize them (auto), take every "
+                             "2:1 photo as one (all), or none (never)")
+    survey.add_argument("--survey-hide-below", type=float, default=0.0, metavar="DEGREES",
+                        help="leave out this much around straight down in panoramas: who or what "
+                             "carries the camera (default 0: nothing)")
     survey.add_argument("--survey-aligner", choices=("gps", "global", "keystone", "colmap"), default="gps",
                         help="gps: GPU alignment starting from the photos' GPS and gimbal "
                              "angles (from the matches when they lack them); global: starting "
