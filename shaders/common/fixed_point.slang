@@ -9,7 +9,17 @@
 // Scale 4096 keeps 1/4096 gradient resolution while allowing signed sums up to
 // about 524k before overflow. It completed the 3,000-step M2 Truck run; larger
 // or higher-gradient scenes have not been stress-tested for accumulator range.
-#ifdef FIXED_POINT_FP32
+// When both defines are present the integer fallback wins: production devices carry
+// exactly one, and the test suite exercises the int32 path on fp32-default devices by
+// adding FIXED_POINT_INT32 to a dedicated session.
+#if defined(FIXED_POINT_INT32)
+typealias fixed_t = int;
+static const float FIXED_SCALE = 4096.0;
+// Removal scores sum squared RGB energy, not linear gradients, so use an
+// independent scale with a larger 32-bit headroom. Keep the 65,536x scale ratio
+// to the 64-bit path; this is not the gradient FIXED_SCALE.
+static const float REMOVAL_COST_SCALE = 16384.0;
+#elif defined(FIXED_POINT_FP32)
 // Apple GPUs have no 64-bit integer atomics but implement fp32 atomic add in
 // hardware (Metal 3.1 atomic_fetch_add_explicit): the accumulator stays in
 // floating point end to end, so there is no quantization at all — the same
@@ -19,13 +29,6 @@
 typealias fixed_t = float;
 static const float FIXED_SCALE = 1.0;
 static const float REMOVAL_COST_SCALE = 1.0;
-#elif defined(FIXED_POINT_INT32)
-typealias fixed_t = int;
-static const float FIXED_SCALE = 4096.0;
-// Removal scores sum squared RGB energy, not linear gradients, so use an
-// independent scale with a larger 32-bit headroom. Keep the 65,536x scale ratio
-// to the 64-bit path; this is not the gradient FIXED_SCALE.
-static const float REMOVAL_COST_SCALE = 16384.0;
 #else
 typealias fixed_t = int64_t;
 static const float FIXED_SCALE = 65536.0;

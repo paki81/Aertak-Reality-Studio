@@ -292,10 +292,20 @@ def test_full_budget_is_bit_identical_to_no_mask_at_all(gpu_device) -> None:
     unmasked = _gradients(pipeline, scene, camera, None)
     full = _gradients(pipeline, scene, camera,
                       StbnVariables(slice_index=5, pixels_per_tile=TILE_AREA))
+    from engine.backend.compute.fixed_point import FIXED_POINT_FP32, fixed_point_format
+    fp32 = fixed_point_format(pipeline.slang_session) is FIXED_POINT_FP32
     for name in GRAD_NAMES:
-        np.testing.assert_array_equal(
-            unmasked[name], full[name],
-            err_msg=f"{name}: a full budget perturbed the gradient")
+        if fp32:
+            # fp32 atomic accumulation is order-dependent even between identical
+            # runs, so "inert" can only hold to float rounding noise — still orders
+            # of magnitude below any real perturbation of the mask logic.
+            np.testing.assert_allclose(
+                unmasked[name], full[name], rtol=1e-3, atol=1e-5,
+                err_msg=f"{name}: a full budget perturbed the gradient")
+        else:
+            np.testing.assert_array_equal(
+                unmasked[name], full[name],
+                err_msg=f"{name}: a full budget perturbed the gradient")
 
 
 # ------------------------------------------------------------- unbiasedness

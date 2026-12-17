@@ -124,8 +124,10 @@ def test_projection_backward_resets_the_seeds(gpu_device) -> None:
                            fovy_degrees=60.0)
 
     first = _grads_with(pipeline, _deep_scene(100, seed=3), camera)
+    from engine.backend.compute.fixed_point import FIXED_POINT_FP32, fixed_point_format
+    fmt = fixed_point_format(pipeline.slang_session)
     for name, buffer in pipeline.buffers.gradients.seeds.items():
-        seeds = np.frombuffer(buffer.storage.to_numpy().tobytes(), dtype=np.int64)
+        seeds = np.frombuffer(buffer.storage.to_numpy().tobytes(), dtype=fmt.dtype)
         assert not seeds.any(), f"seed {name} not reset by projection_backward"
 
     pipeline.forward_and_loss(camera)
@@ -134,7 +136,13 @@ def test_projection_backward_resets_the_seeds(gpu_device) -> None:
     second = pipeline.read_gradients()
     assert np.any(first["mean_x"] != 0.0) and np.any(first["log_scale_x"] != 0.0)
     for name in GRAD_NAMES[:10]:   # geometry grads: stored, not accumulated
-        np.testing.assert_array_equal(second[name], first[name], err_msg=name)
+        if fmt is FIXED_POINT_FP32:
+            # fp32 atomics sum in arbitrary order: the stored grads agree only to
+            # float rounding, not bit-exactly like the integer fixed-point paths.
+            np.testing.assert_allclose(second[name], first[name], err_msg=name,
+                                       rtol=1e-3, atol=1e-5)
+        else:
+            np.testing.assert_array_equal(second[name], first[name], err_msg=name)
 
 
 @pytest.mark.parametrize(("vendors", "wide"), [

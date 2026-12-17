@@ -25,6 +25,13 @@ void addRemovalScore(RWStructuredBuffer<fixed_t> scores, uint id, float scaled_e
         cur = prev;
     }
 }
+#elif defined(FIXED_POINT_FP32)
+void addRemovalScore(RWStructuredBuffer<fixed_t> scores, uint id, float scaled_energy)
+{
+    // fp32 has no quantum: the floor only distinguishes measured zero contrast
+    // from never sampled, so it must be far below any real energy.
+    InterlockedAdd(scores[id], max(scaled_energy, 1e-30f));
+}
 #else
 void addRemovalScore(RWStructuredBuffer<fixed_t> scores, uint id, float scaled_energy)
 {
