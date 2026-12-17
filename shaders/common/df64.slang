@@ -109,29 +109,108 @@ df64 df64_from_int64(int64_t v)
 
 float df64_to_float(df64 x) { return x.hi; }
 
+// --- exact float primitives ---------------------------------------------------
+//
+// The transforms below are only error-free if no contraction or reassociation is
+// applied to them. Slang's precise fp mode only reaches the target compilers from
+// Slang 2026.24 on (shader-slang/slang#13943, shader-slang/slang#11933), so the
+// primitives write the protections by hand: this works with slangpy 0.43.1's
+// Slang 2026.12 on every backend.
+//
+// Metal: fp math_mode(safe) / contract(off) are translation-unit pragmas, emitted
+// into the prelude once any function in the unit requires them. df64_exact is the
+// requirement carrier: every primitive below calls it on the non-spirv path, so
+// the pragmas are present in every kernel that does df64 arithmetic.
+[ForceInline]
+float df64_exact(float x)
+{
+    __target_switch
+    {
+    case metal:
+        __requirePrelude("#pragma METAL fp math_mode(safe)\n#pragma METAL fp contract(off)");
+        return x;
+    default:
+        return x;
+    }
+}
+
+// SPIR-V: OpDecorate NoContraction on the individual result, the decoration precise
+// fp mode would have emitted. The OpCopyObject keeps the decorated value usable as
+// the instruction's result.
+[ForceInline]
+float df64_fadd(float a, float b)
+{
+    __target_switch
+    {
+    case spirv:
+        return spirv_asm
+        {
+            %r:$$float = OpFAdd $a $b;
+            OpDecorate %r NoContraction;
+            result:$$float = OpCopyObject %r;
+        };
+    default:
+        return df64_exact(a) + b;
+    }
+}
+
+[ForceInline]
+float df64_fsub(float a, float b)
+{
+    __target_switch
+    {
+    case spirv:
+        return spirv_asm
+        {
+            %r:$$float = OpFSub $a $b;
+            OpDecorate %r NoContraction;
+            result:$$float = OpCopyObject %r;
+        };
+    default:
+        return df64_exact(a) - b;
+    }
+}
+
+[ForceInline]
+float df64_fmul(float a, float b)
+{
+    __target_switch
+    {
+    case spirv:
+        return spirv_asm
+        {
+            %r:$$float = OpFMul $a $b;
+            OpDecorate %r NoContraction;
+            result:$$float = OpCopyObject %r;
+        };
+    default:
+        return df64_exact(a) * b;
+    }
+}
+
 // --- error-free transforms ---------------------------------------------------
 
 // Knuth's TwoSum: s = fl(a + b) exactly, err recovers the roundoff. 6 flops.
 float2 df64_two_sum(float a, float b)
 {
-    float s = a + b;
-    float bp = s - a;
-    float err = (a - (s - bp)) + (b - bp);
+    float s = df64_fadd(a, b);
+    float bp = df64_fsub(s, a);
+    float err = df64_fadd(df64_fsub(a, df64_fsub(s, bp)), df64_fsub(b, bp));
     return float2(s, err);
 }
 
 // FastTwoSum, valid when |a| >= |b|. 3 flops.
 float2 df64_fast_two_sum(float a, float b)
 {
-    float s = a + b;
-    float err = b - (s - a);
+    float s = df64_fadd(a, b);
+    float err = df64_fsub(b, df64_fsub(s, a));
     return float2(s, err);
 }
 
 // TwoProd via FMA: p = fl(a * b) exactly, err recovers the roundoff.
 float2 df64_two_prod(float a, float b)
 {
-    float p = a * b;
+    float p = df64_fmul(a, b);
     float err = fma(a, b, -p);
     return float2(p, err);
 }
