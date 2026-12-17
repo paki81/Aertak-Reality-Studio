@@ -84,3 +84,26 @@ def query_video_memory(adapter_name: str) -> tuple[int, int] | None:
         return best
     except Exception:       # noqa: BLE001 - optional probe must never fail startup
         return None
+
+
+def disable_retina_framebuffer() -> bool:
+    """Tell glfw (the copy statically linked into slangpy's libsgl) not to create a
+    retina-scale framebuffer. On macOS the Metal drawable is 2x the logical window
+    size on Retina displays, but slangpy sizes its surface from glfwGetWindowSize
+    (logical units): every viewport ends up half-sized and the scene renders
+    compressed into a corner. Must be called before the first spy.Window is created.
+    Returns True when the hint was applied."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        import os
+        import slangpy
+        lib = ctypes.CDLL(os.path.join(os.path.dirname(slangpy.__file__), "libsgl.dylib"))
+    except (OSError, ImportError):
+        return False
+    hint = getattr(lib, "glfwWindowHint", None)
+    if hint is None:
+        return False
+    GLFW_COCOA_RETINA_FRAMEBUFFER = 0x00023001
+    hint(GLFW_COCOA_RETINA_FRAMEBUFFER, 0)
+    return True
